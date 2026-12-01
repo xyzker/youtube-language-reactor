@@ -260,6 +260,22 @@ body {
   color: #fff;
 }
 
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-secondary:disabled:hover {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.btn-compact {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
 .vocab-list {
   display: flex;
   flex-direction: column;

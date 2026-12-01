@@ -62,6 +62,7 @@
     autoScrollSidebar: true,
     fontFamily: 'default',
     fontSize: 24,
+    subtitlePosition: null, // null (default bottom-center) | { x: 0..1, y: 0..1 }
     keyboardShortcuts: true
   });
 
@@ -71,8 +72,21 @@
     DICT_CACHE: 'ytlr_dict_cache'
   });
 
+  function normalizeSubtitlePosition(pos) {
+    if (!pos || typeof pos !== 'object') return null;
+    const x = Number(pos.x);
+    const y = Number(pos.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return {
+      x: Math.round(Math.min(1, Math.max(0, x)) * 10000) / 10000,
+      y: Math.round(Math.min(1, Math.max(0, y)) * 10000) / 10000
+    };
+  }
+
   function mergeSettings(raw) {
-    return Object.assign({}, DEFAULT_SETTINGS, raw && typeof raw === 'object' ? raw : {});
+    const merged = Object.assign({}, DEFAULT_SETTINGS, raw && typeof raw === 'object' ? raw : {});
+    merged.subtitlePosition = normalizeSubtitlePosition(merged.subtitlePosition);
+    return merged;
   }
 
   async function loadSettings() {
@@ -101,6 +115,7 @@
     FONT_PRESETS,
     STORAGE_KEYS,
     getFontStack,
+    normalizeSubtitlePosition,
     mergeSettings,
     loadSettings,
     saveSettings

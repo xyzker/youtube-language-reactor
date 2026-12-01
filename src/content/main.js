@@ -1,11 +1,13 @@
 (function () {
   'use strict';
 
-  const { getFontStack, loadSettings, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
+  const { getFontStack, loadSettings, normalizeSubtitlePosition, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
   const { renderTokenizedFragment } = globalThis.YTLR_TOKENIZER;
 
   const BRIDGE_SOURCE = 'YTLR_BRIDGE';
   const CONTENT_SOURCE = 'YTLR_CONTENT';
+  const OVERLAY_MARGIN = 12;
+  const DRAG_THRESHOLD_PX = 5;
 
   const state = {
     settings: null,
@@ -58,10 +60,28 @@
 
   let syncTimer = null;
   let playerObserver = null;
+  let playerResizeObserver = null;
+  let overlayResizeObserver = null;
+  let overlayPosRaf = 0;
   let captionDomObserver = null;
   let secondaryObserver = null;
   let renderBatchToken = 0;
   let cachedVoices = [];
+
+  const dragState = {
+    active: false,
+    moved: false,
+    pointerId: null,
+    startClientX: 0,
+    startClientY: 0,
+    baseX: 0,
+    baseY: 0,
+    currentX: 0,
+    currentY: 0,
+    immediate: false,
+    suppressClick: false,
+    suppressClickTimer: null
+  };
 
   function initVoices() {
     if (!('speechSynthesis' in window)) return;
@@ -658,6 +678,265 @@
   }
 
   // ==================== Player Overlay ====================
+  function clamp(val, min, max) {
+    return Math.min(max, Math.max(min, val));
+  }
+
+  function getOverlayBounds() {
+    if (!playerEl || !overlayEl) return null;
+    const playerRect = playerEl.getBoundingClientRect();
+    const overlayRect = overlayEl.getBoundingClientRect();
+    if (playerRect.width < 40 || playerRect.height < 40) return null;
+    if (overlayRect.width <= 0 || overlayRect.height <= 0) return null;
+
+    const minX = Math.min(OVERLAY_MARGIN, Math.max(0, (playerRect.width - overlayRect.width) / 2));
+    const maxX = Math.max(minX, playerRect.width - overlayRect.width - minX);
+    const minY = Math.min(OVERLAY_MARGIN, Math.max(0, (playerRect.height - overlayRect.height) / 2));
+    const maxY = Math.max(minY, playerRect.height - overlayRect.height - minY);
+
+    return {
+      playerRect,
+      overlayRect,
+      minX,
+      maxX,
+      minY,
+      maxY
+    };
+  }
+
+  function updateOverlayActionsPlacement(x, y, playerRect, overlayRect) {
+    if (!overlayEl) return;
+    const actionsEl = overlayBoxEl?.querySelector('.ytlr-overlay-actions');
+    const actionsWidth = actionsEl?.offsetWidth || 280;
+    const actionsHeight = actionsEl?.offsetHeight || 30;
+    overlayEl.classList.toggle('ytlr-actions-below', y < actionsHeight + OVERLAY_MARGIN);
+    const wouldOverflowLeft = x + overlayRect.width - 6 - actionsWidth < OVERLAY_MARGIN;
+    const fitsIfAlignedLeft = x + 6 + actionsWidth <= playerRect.width - OVERLAY_MARGIN;
+    overlayEl.classList.toggle('ytlr-actions-align-left', wouldOverflowLeft && fitsIfAlignedLeft);
+  }
+
+  function setOverlayCustomCoords(x, y, bounds) {
+    if (!overlayEl || !bounds) return null;
+    const clampedX = Math.round(clamp(x, bounds.minX, bounds.maxX));
+    const clampedY = Math.round(clamp(y, bounds.minY, bounds.maxY));
+    overlayEl.classList.add('ytlr-custom-pos');
+    overlayEl.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0)`;
+    updateOverlayActionsPlacement(clampedX, clampedY, bounds.playerRect, bounds.overlayRect);
+    return { x: clampedX, y: clampedY };
+  }
+
+  function applyOverlayPosition() {
+    if (!overlayEl || !playerEl) return;
+
+    const pos = state.settings?.subtitlePosition;
+    const resetBtn = overlayBoxEl?.querySelector('.ytlr-mini-reset');
+    if (resetBtn) {
+      resetBtn.classList.toggle('ytlr-hidden', !pos);
+    }
+
+    if (dragState.active && dragState.moved) {
+      if (overlayEl.classList.contains('ytlr-hidden')) return;
+      const bounds = getOverlayBounds();
+      if (!bounds) return;
+      const applied = setOverlayCustomCoords(dragState.currentX, dragState.currentY, bounds);
+      if (applied) {
+        dragState.currentX = applied.x;
+        dragState.currentY = applied.y;
+      }
+      return;
+    }
+
+    if (!pos) {
+      overlayEl.classList.remove('ytlr-custom-pos', 'ytlr-actions-below', 'ytlr-actions-align-left');
+      overlayEl.style.transform = '';
+      return;
+    }
+
+    overlayEl.classList.add('ytlr-custom-pos');
+    if (overlayEl.classList.contains('ytlr-hidden')) return;
+
+    const bounds = getOverlayBounds();
+    if (!bounds) return;
+
+    const availW = bounds.maxX - bounds.minX;
+    const availH = bounds.maxY - bounds.minY;
+    const targetX = availW > 0 ? bounds.minX + pos.x * availW : bounds.minX;
+    const targetY = availH > 0 ? bounds.minY + pos.y * availH : bounds.maxY;
+    setOverlayCustomCoords(targetX, targetY, bounds);
+  }
+
+  function scheduleOverlayReposition() {
+    if (overlayPosRaf) return;
+    overlayPosRaf = requestAnimationFrame(() => {
+      overlayPosRaf = 0;
+      applyOverlayPosition();
+      if (state.tooltip.visible && state.tooltip.pinned && state.tooltip.anchorEl) {
+        positionTooltip(state.tooltip.anchorEl);
+      }
+    });
+  }
+
+  function saveSubtitlePosition(pos) {
+    const normalized = pos ? normalizeSubtitlePosition(pos) : null;
+    if (state.settings) {
+      state.settings = Object.assign({}, state.settings, { subtitlePosition: normalized });
+    }
+    applyOverlayPosition();
+    saveSettings({ subtitlePosition: normalized }).then((next) => {
+      state.settings = next;
+    });
+  }
+
+  function resetSubtitlePosition() {
+    saveSubtitlePosition(null);
+    if (state.tooltip.visible && state.tooltip.anchorEl) {
+      positionTooltip(state.tooltip.anchorEl);
+    }
+  }
+
+  function clearSuppressClickTimer() {
+    if (dragState.suppressClickTimer) {
+      clearTimeout(dragState.suppressClickTimer);
+      dragState.suppressClickTimer = null;
+    }
+  }
+
+  function cleanupDragListeners() {
+    window.removeEventListener('pointermove', onOverlayPointerMove, true);
+    window.removeEventListener('pointerup', onOverlayPointerUp, true);
+    window.removeEventListener('pointercancel', onOverlayPointerCancel, true);
+    window.removeEventListener('blur', onOverlayPointerCancel);
+    document.documentElement.classList.remove('ytlr-is-dragging');
+    overlayEl?.classList.remove('ytlr-dragging');
+  }
+
+  function beginOverlayDragVisuals() {
+    if (!overlayEl || !playerEl) return;
+    dragState.moved = true;
+    clearTimeout(state.tooltip.hoverIntentTimer);
+    if (state.tooltip.visible && !state.tooltip.pinned) {
+      hideTooltip(false);
+    }
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch (_err) {}
+
+    document.documentElement.classList.add('ytlr-is-dragging');
+    overlayEl.classList.add('ytlr-dragging', 'ytlr-custom-pos');
+  }
+
+  function onOverlayPointerDown(e) {
+    if (!state.settings?.enabled || !overlayEl || !playerEl) return;
+    if (e.button !== 0 || e.isPrimary === false) return;
+    if (e.altKey) return;
+
+    const isDragHandle = Boolean(e.target?.closest?.('.ytlr-mini-drag'));
+    if (!isDragHandle && e.target?.closest?.('button')) return;
+
+    e.stopPropagation();
+
+    const bounds = getOverlayBounds();
+    if (!bounds) return;
+
+    dragState.active = true;
+    dragState.moved = false;
+    dragState.pointerId = e.pointerId;
+    dragState.startClientX = e.clientX;
+    dragState.startClientY = e.clientY;
+    dragState.baseX = bounds.overlayRect.left - bounds.playerRect.left;
+    dragState.baseY = bounds.overlayRect.top - bounds.playerRect.top;
+    dragState.currentX = dragState.baseX;
+    dragState.currentY = dragState.baseY;
+    dragState.immediate = isDragHandle;
+
+    window.addEventListener('pointermove', onOverlayPointerMove, true);
+    window.addEventListener('pointerup', onOverlayPointerUp, true);
+    window.addEventListener('pointercancel', onOverlayPointerCancel, true);
+    window.addEventListener('blur', onOverlayPointerCancel);
+  }
+
+  function onOverlayPointerMove(e) {
+    if (!dragState.active) return;
+    if (dragState.pointerId !== null && e.pointerId !== dragState.pointerId) return;
+
+    const dx = e.clientX - dragState.startClientX;
+    const dy = e.clientY - dragState.startClientY;
+
+    if (!dragState.moved) {
+      const threshold = dragState.immediate ? 2 : DRAG_THRESHOLD_PX;
+      if (Math.hypot(dx, dy) < threshold) return;
+      beginOverlayDragVisuals();
+    }
+
+    const bounds = getOverlayBounds();
+    if (!bounds) return;
+
+    const applied = setOverlayCustomCoords(dragState.baseX + dx, dragState.baseY + dy, bounds);
+    if (applied) {
+      dragState.currentX = applied.x;
+      dragState.currentY = applied.y;
+    }
+
+    if (state.tooltip.visible && state.tooltip.pinned && state.tooltip.anchorEl) {
+      positionTooltip(state.tooltip.anchorEl);
+    }
+  }
+
+  function finishOverlayDrag(commitPosition) {
+    if (!dragState.active) return;
+    const didMove = dragState.moved;
+    const finalX = dragState.currentX;
+    const finalY = dragState.currentY;
+
+    dragState.active = false;
+    dragState.moved = false;
+    dragState.pointerId = null;
+    cleanupDragListeners();
+
+    if (didMove) {
+      dragState.suppressClick = true;
+      clearSuppressClickTimer();
+      dragState.suppressClickTimer = setTimeout(() => {
+        dragState.suppressClick = false;
+        dragState.suppressClickTimer = null;
+      }, 80);
+
+      if (commitPosition) {
+        const bounds = getOverlayBounds();
+        if (bounds) {
+          const availW = bounds.maxX - bounds.minX;
+          const availH = bounds.maxY - bounds.minY;
+          const xRatio = availW > 0 ? clamp((finalX - bounds.minX) / availW, 0, 1) : 0.5;
+          const yRatio = availH > 0 ? clamp((finalY - bounds.minY) / availH, 0, 1) : 1;
+          saveSubtitlePosition({ x: xRatio, y: yRatio });
+        }
+      } else {
+        applyOverlayPosition();
+      }
+
+      syncSubtitle();
+
+      if (state.tooltip.visible && state.tooltip.pinned && state.tooltip.anchorEl) {
+        positionTooltip(state.tooltip.anchorEl);
+      }
+    }
+  }
+
+  function onOverlayPointerUp(e) {
+    if (!dragState.active) return;
+    if (dragState.pointerId !== null && e.pointerId !== dragState.pointerId) return;
+    if (dragState.moved) {
+      e.stopPropagation();
+    }
+    finishOverlayDrag(true);
+  }
+
+  function onOverlayPointerCancel(e) {
+    if (!dragState.active) return;
+    if (e?.pointerId !== undefined && dragState.pointerId !== null && e.pointerId !== dragState.pointerId) return;
+    finishOverlayDrag(false);
+  }
+
   function buildOverlay() {
     if (!playerEl) return;
     if (!overlayEl) {
@@ -670,6 +949,17 @@
       // Quick floating mini-actions above overlay
       const actions = document.createElement('div');
       actions.className = 'ytlr-overlay-actions';
+
+      const dragBtn = document.createElement('button');
+      dragBtn.type = 'button';
+      dragBtn.className = 'ytlr-mini-btn ytlr-mini-drag';
+      dragBtn.textContent = '⋮⋮ 拖动';
+      dragBtn.title = '按住拖动字幕位置（双击恢复默认）';
+      dragBtn.addEventListener('click', (e) => e.stopPropagation());
+      dragBtn.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        resetSubtitlePosition();
+      });
 
       const cnBtn = document.createElement('button');
       cnBtn.type = 'button';
@@ -701,9 +991,21 @@
         toggleSetting('showSidebar');
       });
 
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'ytlr-mini-btn ytlr-mini-reset ytlr-hidden';
+      resetBtn.textContent = '复位';
+      resetBtn.title = '恢复默认字幕位置';
+      resetBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        resetSubtitlePosition();
+      });
+
+      actions.appendChild(dragBtn);
       actions.appendChild(cnBtn);
       actions.appendChild(pauseBtn);
       actions.appendChild(sbBtn);
+      actions.appendChild(resetBtn);
       overlayBoxEl.appendChild(actions);
 
       overlayEnEl = document.createElement('div');
@@ -716,11 +1018,29 @@
       overlayBoxEl.appendChild(overlayCnEl);
       overlayEl.appendChild(overlayBoxEl);
 
-      ['click', 'mousedown', 'mouseup', 'dblclick'].forEach((evt) => {
+      overlayBoxEl.addEventListener(
+        'mousedown',
+        (e) => {
+          if (e.button !== 0 || e.altKey || !state.settings?.enabled) return;
+          const isDragHandle = Boolean(e.target?.closest?.('.ytlr-mini-drag'));
+          if (!isDragHandle && e.target?.closest?.('button')) return;
+          e.preventDefault();
+        },
+        true
+      );
+      overlayBoxEl.addEventListener('pointerdown', onOverlayPointerDown);
+
+      ['click', 'mousedown', 'mouseup', 'dblclick', 'pointerdown', 'pointerup'].forEach((evt) => {
         overlayBoxEl.addEventListener(evt, (e) => e.stopPropagation());
       });
 
       attachWordDelegation(overlayEnEl);
+
+      if (overlayResizeObserver) overlayResizeObserver.disconnect();
+      if (typeof ResizeObserver !== 'undefined') {
+        overlayResizeObserver = new ResizeObserver(() => scheduleOverlayReposition());
+        overlayResizeObserver.observe(overlayEl);
+      }
     }
 
     if (overlayEl.parentElement !== playerEl) {
@@ -1112,6 +1432,7 @@
     if (state.lastRenderedOverlayText === text && overlayCnEl) {
       overlayCnEl.textContent = translated;
       overlayCnEl.classList.remove('ytlr-hidden');
+      applyOverlayPosition();
     }
 
     // Update sidebar row
@@ -1136,7 +1457,13 @@
     if (!overlayEl || !overlayEnEl || !overlayCnEl) return;
 
     const enabled = Boolean(state.settings?.enabled);
+    if (!enabled) {
+      finishOverlayDrag(false);
+    }
     if (!enabled || !text) {
+      if (enabled && dragState.active && dragState.moved) {
+        return;
+      }
       overlayEl.classList.add('ytlr-hidden');
       state.lastRenderedOverlayText = null;
       return;
@@ -1174,6 +1501,8 @@
     } else {
       overlayCnEl.classList.add('ytlr-hidden');
     }
+
+    applyOverlayPosition();
   }
 
   function syncSubtitle() {
@@ -1264,6 +1593,7 @@
       });
     }
 
+    applyOverlayPosition();
     syncSubtitle();
   }
 
@@ -1317,6 +1647,11 @@
       if (playerObserver) playerObserver.disconnect();
       playerObserver = new MutationObserver(updateOverlayControlsOffset);
       playerObserver.observe(playerEl, { attributes: true, attributeFilter: ['class'] });
+      if (playerResizeObserver) playerResizeObserver.disconnect();
+      if (typeof ResizeObserver !== 'undefined') {
+        playerResizeObserver = new ResizeObserver(() => scheduleOverlayReposition());
+        playerResizeObserver.observe(playerEl);
+      }
       attachDomCaptionFallbackObserver();
     }
 
@@ -1430,6 +1765,7 @@
 
   // ==================== Navigation & Lifecycle ====================
   function resetForVideo(newVideoId) {
+    finishOverlayDrag(false);
     hideTooltip(false);
     stopSyncTimer();
 
@@ -1500,6 +1836,19 @@
   }
 
   // ==================== Global Events ====================
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (!dragState.suppressClick) return;
+      dragState.suppressClick = false;
+      clearSuppressClickTimer();
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    },
+    true
+  );
+
   document.addEventListener('click', (e) => {
     if (!state.tooltip.visible) return;
     if (tooltipEl?.contains(e.target) || e.target?.closest?.('.ytlr-word')) return;
@@ -1507,6 +1856,7 @@
   });
 
   document.addEventListener('fullscreenchange', () => {
+    scheduleOverlayReposition();
     if (tooltipEl && state.tooltip.visible) {
       ensureTooltipEl();
       positionTooltip(state.tooltip.anchorEl);

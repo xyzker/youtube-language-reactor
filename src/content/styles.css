@@ -11,7 +11,9 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
   bottom: 24px;
   transform: translateX(-50%);
   z-index: 120;
+  width: max-content;
   max-width: min(88%, 920px);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -25,12 +27,27 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
   bottom: 72px;
 }
 
+.ytlr-overlay.ytlr-custom-pos,
+.ytlr-overlay.ytlr-custom-pos.ytlr-controls-visible {
+  left: 0;
+  top: 0;
+  right: auto;
+  bottom: auto;
+  transition: opacity 0.15s ease;
+}
+
+.ytlr-overlay.ytlr-dragging {
+  transition: none !important;
+}
+
 .ytlr-overlay.ytlr-hidden {
   display: none !important;
 }
 
 .ytlr-overlay-box {
   position: relative;
+  max-width: 100%;
+  box-sizing: border-box;
   pointer-events: auto;
   background: rgba(12, 14, 20, 0.84);
   backdrop-filter: blur(10px);
@@ -41,22 +58,52 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   text-align: center;
   user-select: text;
+  cursor: grab;
+  touch-action: none;
+}
+
+.ytlr-overlay.ytlr-dragging .ytlr-overlay-box {
+  cursor: grabbing;
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(56, 189, 248, 0.25);
+  user-select: none !important;
+}
+
+html.ytlr-is-dragging,
+html.ytlr-is-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 
 .ytlr-overlay-actions {
   position: absolute;
-  top: -28px;
+  top: -30px;
   right: 6px;
+  padding-bottom: 6px;
   display: flex;
   align-items: center;
   gap: 4px;
   opacity: 0;
   transition: opacity 0.15s ease;
   pointer-events: auto;
+  white-space: nowrap;
+}
+
+.ytlr-overlay.ytlr-actions-below .ytlr-overlay-actions {
+  top: auto;
+  bottom: -30px;
+  padding-bottom: 0;
+  padding-top: 6px;
+}
+
+.ytlr-overlay.ytlr-actions-align-left .ytlr-overlay-actions {
+  left: 6px;
+  right: auto;
 }
 
 .ytlr-overlay-box:hover .ytlr-overlay-actions,
-.ytlr-overlay-actions:hover {
+.ytlr-overlay-actions:hover,
+.ytlr-overlay.ytlr-dragging .ytlr-overlay-actions {
   opacity: 1;
 }
 
@@ -70,6 +117,22 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
   border-radius: 6px;
   cursor: pointer;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.ytlr-mini-btn.ytlr-hidden {
+  display: none;
+}
+
+.ytlr-mini-drag {
+  cursor: grab;
+  letter-spacing: 0.2px;
+}
+
+.ytlr-overlay.ytlr-dragging .ytlr-mini-drag {
+  cursor: grabbing;
+  background: rgba(56, 189, 248, 0.26);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #ffffff;
 }
 
 .ytlr-mini-btn:hover {

@@ -115,6 +115,21 @@
         settings = await saveSettings({ fontSize: Number(fontEl.value) });
       });
     }
+
+    const resetPosBtn = document.getElementById('btn-resetSubtitlePos');
+    const updateResetPosBtn = () => {
+      if (!resetPosBtn) return;
+      const hasCustom = Boolean(settings?.subtitlePosition);
+      resetPosBtn.disabled = !hasCustom;
+      resetPosBtn.textContent = hasCustom ? '恢复默认' : '当前默认';
+    };
+    if (resetPosBtn) {
+      updateResetPosBtn();
+      resetPosBtn.addEventListener('click', async () => {
+        settings = await saveSettings({ subtitlePosition: null });
+        updateResetPosBtn();
+      });
+    }
   }
 
   function renderVocabList() {
