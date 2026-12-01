@@ -14,7 +14,8 @@
   const state = {
     tracksByVideo: Object.create(null),
     cuesByKey: Object.create(null),
-    inFlightByKey: Object.create(null)
+    inFlightByKey: Object.create(null),
+    ccTriggeredByVideo: Object.create(null)
   };
 
   function postToContent(type, payload) {
@@ -105,7 +106,8 @@
   }
 
   function parseJson3(rawText) {
-    const data = JSON.parse(rawText);
+    const cleaned = String(rawText || '').replace(/^\)\]\}'\s*/, '');
+    const data = JSON.parse(cleaned);
     if (!data || !Array.isArray(data.events)) return [];
     const cues = [];
     for (const ev of data.events) {
@@ -344,10 +346,22 @@
 
   function getCurrentVideoIdFromUrl() {
     try {
-      return new URLSearchParams(location.search).get('v') || '';
+      const v = new URLSearchParams(location.search).get('v');
+      if (v) return v;
+      const m = location.pathname.match(/^\/(?:live|shorts)\/([^/?#]+)/);
+      return m ? m[1] : '';
     } catch (_e) {
       return '';
     }
+  }
+
+  function extractTracksFromPlayerResponse(pr, videoId) {
+    if (!pr || typeof pr !== 'object') return [];
+    const prId = pr?.videoDetails?.videoId;
+    if (prId && videoId && prId !== videoId) return [];
+    const rawTracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (!Array.isArray(rawTracks)) return [];
+    return rawTracks.map(normalizeTrack).filter(Boolean);
   }
 
   function readTracksFromDomPlayer(videoId) {
@@ -359,10 +373,7 @@
         const playerVideoId = player.getVideoData?.()?.video_id;
         if (!playerVideoId || playerVideoId === videoId) {
           const pr = player.getPlayerResponse?.();
-          const prTracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-          if (Array.isArray(prTracks) && prTracks.length > 0) {
-            found.push(...prTracks.map(normalizeTrack).filter(Boolean));
-          }
+          found.push(...extractTracksFromPlayerResponse(pr, videoId));
         }
       } catch (_e) {}
 
@@ -380,14 +391,25 @@
       }
     }
 
+    if (found.length === 0) {
+      try {
+        const flexy = document.querySelector('ytd-watch-flexy');
+        const flexyResp = flexy?.playerData || flexy?.__data?.playerData;
+        found.push(...extractTracksFromPlayerResponse(flexyResp, videoId));
+      } catch (_e) {}
+    }
+
     if (found.length === 0 && window.ytInitialPlayerResponse) {
       try {
-        const initId = window.ytInitialPlayerResponse?.videoDetails?.videoId;
-        const initTracks =
-          window.ytInitialPlayerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-        if (initId === videoId && Array.isArray(initTracks) && initTracks.length > 0) {
-          found.push(...initTracks.map(normalizeTrack).filter(Boolean));
-        }
+        found.push(...extractTracksFromPlayerResponse(window.ytInitialPlayerResponse, videoId));
+      } catch (_e) {}
+    }
+
+    if (found.length === 0 && window.ytplayer?.config?.args?.raw_player_response) {
+      try {
+        found.push(
+          ...extractTracksFromPlayerResponse(window.ytplayer.config.args.raw_player_response, videoId)
+        );
       } catch (_e) {}
     }
 
@@ -416,17 +438,28 @@
     return [];
   }
 
+  function hasCuesForVideo(videoId) {
+    return Boolean(state.cuesByKey[`${videoId}::LATEST_EN`]);
+  }
+
   async function fetchTrackDirectly(videoId, track) {
     if (!track || !track.baseUrl) return null;
     try {
       const url = new URL(track.baseUrl, location.origin);
       url.searchParams.set('fmt', 'json3');
       const res = await origFetch.call(window, url.toString(), { credentials: 'include' });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.info('[YTLR] direct timedtext HTTP', res.status);
+        return null;
+      }
       const text = await res.text();
-      if (!text) return null;
+      if (!text) {
+        console.info('[YTLR] direct timedtext returned empty body (likely requires POT token)');
+        return null;
+      }
       const cues = parseTimedTextPayload(text);
       if (cues.length === 0) return null;
+      console.info('[YTLR] direct timedtext loaded cues:', cues.length);
       return {
         videoId,
         lang: track.languageCode,
@@ -435,41 +468,80 @@
         isAuto: track.isAuto,
         cues
       };
-    } catch (_err) {
+    } catch (err) {
+      console.info('[YTLR] direct timedtext error:', err?.message || err);
       return null;
     }
   }
 
-  function triggerPlayerCaptions(track) {
-    const player = document.getElementById('movie_player');
-    if (!player || !track) return false;
+  function ensureEnglishTrackSelected(player, track) {
+    if (!player || !track) return;
     try {
       player.loadModule?.('captions');
-      const trackArg = {
-        languageCode: track.languageCode
-      };
-      if (track.vssId) trackArg.vssId = track.vssId;
-      player.setOption?.('captions', 'track', trackArg);
+      const current = player.getOption?.('captions', 'track');
+      const needsSwitch =
+        !current ||
+        !current.languageCode ||
+        (track.vssId && current.vssId !== track.vssId) ||
+        current.languageCode !== track.languageCode;
+      if (needsSwitch) {
+        const trackArg = { languageCode: track.languageCode };
+        if (track.vssId) trackArg.vssId = track.vssId;
+        player.setOption?.('captions', 'track', trackArg);
+      }
+    } catch (_e) {}
+  }
 
-      // If CC button is still off and YouTube didn't activate captions, toggle it cleanly
-      setTimeout(() => {
-        try {
-          const current = player.getOption?.('captions', 'track');
-          const ccBtn = document.querySelector('.ytp-subtitles-button');
-          if (
-            ccBtn &&
-            ccBtn.getAttribute('aria-pressed') === 'false' &&
-            (!current || !current.languageCode)
-          ) {
+  function triggerPlayerCaptions(videoId, track, forceToggle) {
+    const player = document.getElementById('movie_player');
+    if (!player || !track) return false;
+
+    const ccBtn = player.querySelector('.ytp-subtitles-button') || document.querySelector('.ytp-subtitles-button');
+    const pressed = ccBtn?.getAttribute('aria-pressed');
+    const disabled = ccBtn?.getAttribute('aria-disabled') === 'true';
+
+    console.info('[YTLR] triggerPlayerCaptions', {
+      videoId,
+      lang: track.languageCode,
+      vssId: track.vssId,
+      pressed,
+      disabled,
+      forceToggle: Boolean(forceToggle)
+    });
+
+    try {
+      player.loadModule?.('captions');
+
+      if (ccBtn && !disabled && pressed === 'false') {
+        state.ccTriggeredByVideo[videoId] = true;
+        ccBtn.click();
+      } else if (forceToggle && ccBtn && !disabled && pressed === 'true') {
+        state.ccTriggeredByVideo[videoId] = true;
+        // CC is already on, toggle off/on once so YouTube re-issues /api/timedtext for our interceptor
+        ccBtn.click();
+        setTimeout(() => {
+          if (getCurrentVideoIdFromUrl() !== videoId) return;
+          if (ccBtn.getAttribute('aria-pressed') === 'false') {
             ccBtn.click();
-            setTimeout(() => {
-              try {
-                player.setOption?.('captions', 'track', trackArg);
-              } catch (_e) {}
-            }, 250);
           }
-        } catch (_e) {}
-      }, 350);
+          setTimeout(() => ensureEnglishTrackSelected(player, track), 250);
+        }, 120);
+        return true;
+      } else if (!ccBtn) {
+        // Player controls not ready yet; allow retry
+        return false;
+      }
+
+      setTimeout(() => {
+        if (getCurrentVideoIdFromUrl() === videoId && !hasCuesForVideo(videoId)) {
+          ensureEnglishTrackSelected(player, track);
+        }
+      }, 280);
+      setTimeout(() => {
+        if (getCurrentVideoIdFromUrl() === videoId && !hasCuesForVideo(videoId)) {
+          ensureEnglishTrackSelected(player, track);
+        }
+      }, 850);
 
       return true;
     } catch (_err) {
@@ -477,21 +549,25 @@
     }
   }
 
-  async function requestSubtitles(videoId, preferredVssId) {
+  async function requestSubtitles(videoId, preferredVssId, options) {
     if (!videoId) return;
+    const force = Boolean(options?.force);
 
     const tracks = resolveTracks(videoId);
     if (tracks.length > 0) {
       postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+    } else {
+      console.info('[YTLR] no tracks found yet for', videoId);
+      return;
     }
 
     const bestTrack = pickBestEnglishTrack(tracks, preferredVssId);
     if (!bestTrack) {
-      // Check if an English cue set was already intercepted for this video
       const cachedLatest = state.cuesByKey[`${videoId}::LATEST_EN`];
       if (cachedLatest) {
         postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
       } else {
+        console.info('[YTLR] no English track among', tracks.length, 'tracks');
         postToContent('YTLR_NO_ENGLISH_TRACK', {
           videoId,
           trackCount: tracks.length
@@ -501,7 +577,7 @@
     }
 
     const key = makeCueKey(videoId, bestTrack.languageCode, bestTrack.kind);
-    if (state.cuesByKey[key]) {
+    if (!force && state.cuesByKey[key]) {
       postToContent('YTLR_SUBTITLES_LOADED', state.cuesByKey[key]);
       return;
     }
@@ -519,17 +595,26 @@
       }
 
       // Fallback: ask YouTube's player itself to load the track (supplies POT token)
-      triggerPlayerCaptions(bestTrack);
+      if (force || !state.ccTriggeredByVideo[videoId]) {
+        triggerPlayerCaptions(videoId, bestTrack, force);
+      }
     } finally {
       delete state.inFlightByKey[key];
     }
+  }
+
+  function extractUrl(input) {
+    if (typeof input === 'string') return input;
+    if (input instanceof URL) return input.href;
+    if (input && typeof input.url === 'string') return input.url;
+    return String(input || '');
   }
 
   // Patch fetch
   window.fetch = async function (input, init) {
     let url = '';
     try {
-      url = typeof input === 'string' ? input : input?.url || '';
+      url = extractUrl(input);
     } catch (_e) {}
 
     const response = await origFetch.apply(this, arguments);
@@ -539,7 +624,12 @@
         response
           .clone()
           .text()
-          .then((text) => handleTimedTextResponse(url, text))
+          .then((text) => {
+            if (text) {
+              console.info('[YTLR] intercepted fetch /api/timedtext, bytes:', text.length);
+              handleTimedTextResponse(url, text);
+            }
+          })
           .catch(() => {});
       } else if (url.includes('/youtubei/v1/player')) {
         response
@@ -555,7 +645,7 @@
 
   // Patch XMLHttpRequest
   XMLHttpRequest.prototype.open = function (method, url) {
-    this._ytlrUrl = typeof url === 'string' ? url : String(url || '');
+    this._ytlrUrl = extractUrl(url);
     return origXhrOpen.apply(this, arguments);
   };
 
@@ -575,9 +665,12 @@
             rawText = JSON.stringify(this.response);
           } else if (this.responseType === 'arraybuffer' && this.response) {
             rawText = new TextDecoder().decode(this.response);
+          } else if (this.responseType === 'document' && this.response) {
+            rawText = new XMLSerializer().serializeToString(this.response);
           }
 
-          if (url.includes('/api/timedtext')) {
+          if (url.includes('/api/timedtext') && rawText) {
+            console.info('[YTLR] intercepted XHR /api/timedtext, bytes:', rawText.length);
             handleTimedTextResponse(url, rawText);
           } else if (url.includes('/youtubei/v1/player') && rawText) {
             handlePlayerApiData(JSON.parse(rawText));
@@ -587,6 +680,13 @@
     }
     return origXhrSend.apply(this, arguments);
   };
+
+  window.addEventListener('yt-navigate-finish', (event) => {
+    try {
+      const pr = event?.detail?.response?.playerResponse;
+      if (pr) handlePlayerApiData(pr);
+    } catch (_e) {}
+  });
 
   // Listen for requests from isolated content script
   window.addEventListener('message', (event) => {
@@ -607,7 +707,9 @@
         }
       }
     } else if (type === 'REQUEST_SUBTITLES') {
-      requestSubtitles(payload?.videoId || getCurrentVideoIdFromUrl(), payload?.preferredVssId);
+      requestSubtitles(payload?.videoId || getCurrentVideoIdFromUrl(), payload?.preferredVssId, {
+        force: Boolean(payload?.force)
+      });
     }
   });
 })();

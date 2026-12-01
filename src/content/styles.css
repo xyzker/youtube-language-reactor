@@ -10,7 +10,7 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: 120;
   max-width: min(88%, 920px);
   display: flex;
   flex-direction: column;
@@ -86,6 +86,7 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
 
 .ytlr-sub-en {
   color: #ffffff;
+  font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: var(--ytlr-font-size, 24px);
   font-weight: 500;
   line-height: 1.42;
@@ -96,6 +97,7 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
 .ytlr-sub-cn {
   margin-top: 5px;
   color: #cbd5e1;
+  font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: calc(var(--ytlr-font-size, 24px) * 0.66);
   font-weight: 400;
   line-height: 1.4;
@@ -594,6 +596,7 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
 }
 
 .ytlr-cue-en {
+  font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: 13.5px;
   line-height: 1.5;
   color: #f1f5f9;
@@ -601,6 +604,7 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
 
 .ytlr-cue-cn {
   margin-top: 2px;
+  font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: 12px;
   line-height: 1.4;
   color: #94a3b8;

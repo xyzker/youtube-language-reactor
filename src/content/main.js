@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const { loadSettings, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
+  const { getFontStack, loadSettings, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
   const { renderTokenizedFragment } = globalThis.YTLR_TOKENIZER;
 
   const BRIDGE_SOURCE = 'YTLR_BRIDGE';
@@ -103,9 +103,13 @@
   }
 
   function getWatchVideoId() {
-    if (location.pathname !== '/watch') return '';
     try {
-      return new URLSearchParams(location.search).get('v') || '';
+      if (location.pathname === '/watch') {
+        return new URLSearchParams(location.search).get('v') || '';
+      }
+      const liveMatch = location.pathname.match(/^\/live\/([^/?#]+)/);
+      if (liveMatch) return liveMatch[1];
+      return '';
     } catch (_e) {
       return '';
     }
@@ -798,6 +802,21 @@
       const headerActions = document.createElement('div');
       headerActions.className = 'ytlr-sb-header-actions';
 
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'ytlr-sb-btn';
+      reloadBtn.textContent = '↻';
+      reloadBtn.title = '重新获取英文字幕';
+      reloadBtn.addEventListener('click', () => {
+        if (!state.videoId) return;
+        if (sidebarStatusEl) sidebarStatusEl.textContent = '正在重新获取英文字幕...';
+        postToBridge('REQUEST_SUBTITLES', {
+          videoId: state.videoId,
+          preferredVssId: state.selectedVssId,
+          force: true
+        });
+      });
+
       const enableBtn = document.createElement('button');
       enableBtn.type = 'button';
       enableBtn.className = 'ytlr-sb-btn ytlr-sb-enable-btn';
@@ -814,6 +833,7 @@
         collapseBtn.textContent = state.sidebarCollapsed ? '展开' : '收起';
       });
 
+      headerActions.appendChild(reloadBtn);
       headerActions.appendChild(enableBtn);
       headerActions.appendChild(collapseBtn);
       header.appendChild(brand);
@@ -1106,7 +1126,8 @@
 
   // ==================== Subtitle Sync Loop ====================
   function updateNativeCaptionHiding() {
-    const hasSubtitles = state.cues.length > 0 || Boolean(state.domFallbackText);
+    const hasEnTrack = state.tracks.some((t) => (t.languageCode || '').toLowerCase().startsWith('en'));
+    const hasSubtitles = state.cues.length > 0 || Boolean(state.domFallbackText) || hasEnTrack;
     const shouldHide = Boolean(state.settings?.enabled && state.videoId && hasSubtitles);
     document.documentElement.classList.toggle('ytlr-hide-native-cc', shouldHide);
   }
@@ -1158,6 +1179,11 @@
   function syncSubtitle() {
     if (!state.videoId || !videoEl) return;
 
+    if (playerEl?.classList.contains('ad-showing')) {
+      renderOverlaySubtitle('', -1);
+      return;
+    }
+
     if (state.cues.length > 0) {
       const timeMs = (videoEl.currentTime || 0) * 1000;
       const nextIdx = findCueIndexAt(timeMs);
@@ -1168,10 +1194,13 @@
       }
       const text = nextIdx >= 0 ? state.cues[nextIdx].text : '';
       renderOverlaySubtitle(text, nextIdx);
-    } else if (state.domFallbackText) {
-      renderOverlaySubtitle(state.domFallbackText, -1);
     } else {
-      renderOverlaySubtitle('', -1);
+      readDomCaptions(false);
+      if (state.domFallbackText) {
+        renderOverlaySubtitle(state.domFallbackText, -1);
+      } else {
+        renderOverlaySubtitle('', -1);
+      }
     }
   }
 
@@ -1199,8 +1228,10 @@
     const s = state.settings;
     if (!s) return;
 
+    const fontStack = getFontStack(s.fontFamily);
     if (overlayEl) {
       overlayEl.style.setProperty('--ytlr-font-size', `${s.fontSize || 24}px`);
+      overlayEl.style.setProperty('--ytlr-font-family', fontStack);
     }
 
     updatePlayerBtnState();
@@ -1213,6 +1244,7 @@
 
     // Sidebar visibility & controls
     if (sidebarEl) {
+      sidebarEl.style.setProperty('--ytlr-font-family', fontStack);
       sidebarEl.classList.toggle('ytlr-hidden', !s.showSidebar || !state.videoId);
       const enBtn = sidebarEl.querySelector('.ytlr-sb-enable-btn');
       if (enBtn) {
@@ -1236,6 +1268,28 @@
   }
 
   // ==================== Observers & Video Attachment ====================
+  function readDomCaptions(shouldSync = true) {
+    if (!playerEl || state.cues.length > 0) return;
+    let segs = playerEl.querySelectorAll('.ytp-caption-window-container .ytp-caption-segment');
+    if (segs.length === 0) {
+      segs = playerEl.querySelectorAll('.ytp-caption-window-container .caption-window');
+    }
+    const parts = [];
+    segs.forEach((s) => {
+      const t = (s.textContent || '').trim();
+      if (t) parts.push(t);
+    });
+    const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+    if (text !== state.domFallbackText) {
+      state.domFallbackText = text;
+      if (text && sidebarStatusEl && state.cues.length === 0) {
+        sidebarStatusEl.textContent = '实时屏幕字幕识别中';
+      }
+      updateNativeCaptionHiding();
+      if (shouldSync) syncSubtitle();
+    }
+  }
+
   function attachDomCaptionFallbackObserver() {
     if (captionDomObserver) {
       captionDomObserver.disconnect();
@@ -1243,23 +1297,8 @@
     }
     if (!playerEl) return;
 
-    const readDomCaptions = () => {
-      if (state.cues.length > 0) return;
-      const segs = playerEl.querySelectorAll('.ytp-caption-window-container .ytp-caption-segment');
-      const parts = [];
-      segs.forEach((s) => {
-        const t = (s.textContent || '').trim();
-        if (t) parts.push(t);
-      });
-      const text = parts.join(' ').replace(/\s+/g, ' ').trim();
-      if (text !== state.domFallbackText) {
-        state.domFallbackText = text;
-        updateNativeCaptionHiding();
-        syncSubtitle();
-      }
-    };
-
-    captionDomObserver = new MutationObserver(readDomCaptions);
+    readDomCaptions(true);
+    captionDomObserver = new MutationObserver(() => readDomCaptions(true));
     captionDomObserver.observe(playerEl, {
       childList: true,
       subtree: true,
@@ -1347,6 +1386,7 @@
 
     if (type === 'YTLR_TRACKS_FOUND') {
       state.tracks = Array.isArray(payload.tracks) ? payload.tracks : [];
+      console.info('[YTLR] tracks found:', state.tracks.length, state.tracks.map((t) => t.languageCode));
       if (!state.selectedVssId && state.tracks.length > 0) {
         const engManual = state.tracks.find((t) => (t.languageCode || '').toLowerCase().startsWith('en') && !t.isAuto);
         const engAny = state.tracks.find((t) => (t.languageCode || '').toLowerCase().startsWith('en'));
@@ -1354,6 +1394,12 @@
         if (chosen) state.selectedVssId = chosen.vssId || chosen.languageCode;
       }
       updateTrackSelector();
+      updateNativeCaptionHiding();
+      if (state.cues.length === 0 && sidebarStatusEl) {
+        sidebarStatusEl.textContent = state.selectedVssId
+          ? '已找到英文字幕轨，正在加载...'
+          : '已找到字幕轨，未见英文';
+      }
     } else if (type === 'YTLR_SUBTITLES_LOADED') {
       const cues = Array.isArray(payload.cues) ? payload.cues : [];
       if (cues.length === 0) return;
@@ -1362,6 +1408,7 @@
       const isEn = (payload.lang || '').toLowerCase().startsWith('en');
       if (!isEn && state.cues.length > 0) return;
 
+      console.info('[YTLR] subtitles loaded:', payload.lang, cues.length, 'cues');
       state.cues = cues;
       state.domFallbackText = '';
       state.activeCueIndex = -1;
@@ -1372,8 +1419,10 @@
       renderSidebarCueList();
       syncSubtitle();
     } else if (type === 'YTLR_NO_ENGLISH_TRACK') {
+      console.info('[YTLR] no English track for', payload.videoId);
       if (state.cues.length === 0 && sidebarStatusEl) {
         sidebarStatusEl.textContent = '未检测到英文字幕轨';
+        updateNativeCaptionHiding();
         renderSidebarCueList();
       }
     }
@@ -1404,6 +1453,8 @@
       return;
     }
 
+    console.info('[YTLR] init video:', newVideoId);
+    attachPlayerElements();
     if (sidebarStatusEl) {
       sidebarStatusEl.textContent = '正在加载英文字幕...';
     }
@@ -1415,21 +1466,30 @@
       attachPlayerElements();
       applySettingsToUI();
       postToBridge(attempt === 0 ? 'BRIDGE_READY' : 'REQUEST_SUBTITLES', {
-        videoId: newVideoId
+        videoId: newVideoId,
+        preferredVssId: state.selectedVssId,
+        force: attempt >= 3 && !state.domFallbackText
       });
     };
 
     tryAttachAndRequest(0);
+    [600, 1500, 3000].forEach((delay, idx) => {
+      setTimeout(() => {
+        if (state.videoId === newVideoId && state.cues.length === 0) {
+          tryAttachAndRequest(idx + 1);
+        }
+      }, delay);
+    });
     setTimeout(() => {
-      if (state.videoId === newVideoId && state.cues.length === 0) {
-        tryAttachAndRequest(1);
+      if (
+        state.videoId === newVideoId &&
+        state.cues.length === 0 &&
+        !state.domFallbackText &&
+        sidebarStatusEl
+      ) {
+        sidebarStatusEl.textContent = '暂未获取到英文字幕（可点 ↻ 重试）';
       }
-    }, 700);
-    setTimeout(() => {
-      if (state.videoId === newVideoId && state.cues.length === 0) {
-        tryAttachAndRequest(2);
-      }
-    }, 1800);
+    }, 5500);
   }
 
   function checkRouteChange() {

@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const { loadSettings, saveSettings } = globalThis.YTLR_SETTINGS;
+  const { FONT_PRESETS, getFontStack, loadSettings, saveSettings } = globalThis.YTLR_SETTINGS;
 
   let settings = null;
   let vocabList = [];
@@ -15,7 +15,7 @@
     'keyboardShortcuts'
   ];
 
-  const SELECT_KEYS = ['triggerMode', 'accent', 'audioEngine'];
+  const SELECT_KEYS = ['triggerMode', 'accent', 'audioEngine', 'fontFamily'];
 
   function sendMessage(msg) {
     return new Promise((resolve) => {
@@ -57,6 +57,21 @@
   }
 
   function bindSettingsUI() {
+    const fontFamilyEl = document.getElementById('opt-fontFamily');
+    if (fontFamilyEl && Array.isArray(FONT_PRESETS)) {
+      for (const preset of FONT_PRESETS) {
+        const opt = document.createElement('option');
+        opt.value = preset.id;
+        opt.textContent = preset.label;
+        opt.style.fontFamily = preset.stack;
+        fontFamilyEl.appendChild(opt);
+      }
+      fontFamilyEl.style.fontFamily = getFontStack(settings.fontFamily);
+      fontFamilyEl.addEventListener('change', () => {
+        fontFamilyEl.style.fontFamily = getFontStack(fontFamilyEl.value);
+      });
+    }
+
     for (const key of CHECKBOX_KEYS) {
       const el = document.getElementById(`opt-${key}`);
       if (!el) continue;

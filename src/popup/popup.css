@@ -149,6 +149,7 @@ body {
 }
 
 .select {
+  max-width: 175px;
   background: #1e273b;
   color: #f1f5f9;
   border: 1px solid rgba(148, 163, 184, 0.25);
