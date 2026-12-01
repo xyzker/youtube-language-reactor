@@ -1,0 +1,47 @@
+# YouTube Language Reactor (EN → 中文)
+
+A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning English on YouTube.
+
+## Features
+
+- **Interactive English Subtitles on YouTube**:
+  - Automatically loads English subtitles (`json3` / `vtt` / `xml` timedtext interception, direct track fetch, and live DOM fallback) across normal, theater, and fullscreen modes.
+  - Works seamlessly across YouTube SPA navigation (`yt-navigate-finish`).
+- **Hover / Click Word Dictionary & Pronunciation**:
+  - **Hover** (~135ms intent) or **Click** any word in the video subtitle overlay or transcript sidebar.
+  - Displays **US/UK IPA pronunciation**, **Chinese explanation (词性与中文释义)**, contraction/lemma hints, and English definitions.
+  - **Pronounces the word** using real recorded dictionary audio via an MV3 Offscreen player (with `window.speechSynthesis` TTS automatic fallback).
+  - **Auto-pause**: Optionally pauses the video while inspecting a word on hover and resumes when you move away; clicking pins the card open.
+- **Side Transcript Panel**:
+  - Time-synced scrollable English transcript next to the video.
+  - Click any timestamp to jump there, search keywords, switch English subtitle tracks, or toggle bilingual Chinese line translation.
+- **Vocabulary Book & Export**:
+  - Bookmark words (`☆ / ★`) right from the popup card and export saved words as CSV (with UTF-8 BOM for Excel/Anki).
+- **Shortcuts**:
+  - `A`: Previous subtitle cue
+  - `S`: Repeat current subtitle cue
+  - `D`: Next subtitle cue
+  - `Esc`: Close pinned dictionary card
+
+## Installation (Chrome Developer Mode)
+
+1. Open Google Chrome and navigate to `chrome://extensions/`.
+2. Enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select this folder:
+   `D:\project\youtube-language-reactor`
+4. Open any YouTube video with English subtitles (e.g., `https://www.youtube.com/watch?v=...`).
+
+## Project Structure
+
+- `manifest.json` — Chrome Extension Manifest V3 configuration
+- `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge
+- `src/content/tokenizer.js` — English word/contraction/hyphenation tokenizer
+- `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, and transcript sidebar
+- `src/content/styles.css` — Dark-themed overlay, tooltip, and sidebar styling
+- `src/background/background.js` — Extension service worker & vocabulary storage
+- `src/background/dictionary-service.js` — Multi-source English→Chinese lookup, phonetics, and caching
+- `src/background/lemmatizer.js` — Inflection & contraction normalization
+- `src/background/mini-dict.js` — Offline core English-Chinese dictionary with IPA
+- `src/offscreen/offscreen.html`, `src/offscreen/offscreen.js` — MV3 Offscreen audio playback
+- `src/popup/popup.html`, `src/popup/popup.css`, `src/popup/popup.js` — Settings & vocabulary manager
+- `src/shared/settings.js` — Shared default configuration & storage helpers

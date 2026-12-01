@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YouTube Language Reactor</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="logo">LR</div>
+        <div>
+          <div class="title">YouTube Language Reactor</div>
+          <div class="subtitle">英文字幕 · 悬停/点击发音 · 中文释义</div>
+        </div>
+      </div>
+      <label class="switch" title="开关插件">
+        <input type="checkbox" id="opt-enabled">
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <nav class="tabs">
+      <button type="button" class="tab-btn active" data-tab="settings">设置</button>
+      <button type="button" class="tab-btn" data-tab="vocab">生词本 <span id="vocab-count" class="badge">0</span></button>
+    </nav>
+
+    <main class="content">
+      <section id="tab-settings" class="tab-panel active">
+        <div class="group">
+          <div class="row">
+            <div class="label-col">
+              <div class="label">查词触发方式</div>
+              <div class="desc">悬停自动显示音标/中文并朗读，或仅点击触发</div>
+            </div>
+            <select id="opt-triggerMode" class="select">
+              <option value="hover">悬停 + 点击</option>
+              <option value="click">仅点击</option>
+            </select>
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">悬停自动发音</div>
+              <div class="desc">鼠标停留在字幕单词上时自动朗读</div>
+            </div>
+            <label class="switch small">
+              <input type="checkbox" id="opt-autoPronounceOnHover">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">查词自动暂停视频</div>
+              <div class="desc">悬停离开后自动恢复；点击固定则保持暂停</div>
+            </div>
+            <label class="switch small">
+              <input type="checkbox" id="opt-autoPauseOnHover">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="label-col">
+              <div class="label">发音口音</div>
+              <div class="desc">美式 / 英式音标与朗读语音</div>
+            </div>
+            <select id="opt-accent" class="select">
+              <option value="us">美式 (US)</option>
+              <option value="uk">英式 (UK)</option>
+            </select>
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">发音引擎</div>
+              <div class="desc">默认使用真人词典语音，离线自动降级为 TTS</div>
+            </div>
+            <select id="opt-audioEngine" class="select">
+              <option value="auto">词典语音优先</option>
+              <option value="tts">本地 TTS 零延迟</option>
+            </select>
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">朗读语速：<span id="val-speechRate">1.0x</span></div>
+            </div>
+            <input type="range" id="opt-speechRate" min="0.6" max="1.4" step="0.1" class="range">
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="label-col">
+              <div class="label">双语字幕整句翻译</div>
+              <div class="desc">在英文字幕下方同步显示中文整句翻译</div>
+            </div>
+            <label class="switch small">
+              <input type="checkbox" id="opt-showLineTranslation">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">显示右侧字幕时间轴</div>
+              <div class="desc">支持全文搜索、点击跳转与同步滚动</div>
+            </div>
+            <label class="switch small">
+              <input type="checkbox" id="opt-showSidebar">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">字幕字号：<span id="val-fontSize">24px</span></div>
+            </div>
+            <input type="range" id="opt-fontSize" min="18" max="36" step="1" class="range">
+          </div>
+
+          <div class="row">
+            <div class="label-col">
+              <div class="label">快捷切句（A / S / D）</div>
+              <div class="desc">A 上一句 · S 重播当前句 · D 下一句</div>
+            </div>
+            <label class="switch small">
+              <input type="checkbox" id="opt-keyboardShortcuts">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-vocab" class="tab-panel">
+        <div class="vocab-toolbar">
+          <input type="search" id="vocab-search" class="vocab-search" placeholder="搜索生词或中文释义...">
+          <button type="button" id="vocab-export" class="btn-secondary">导出 CSV</button>
+        </div>
+        <div id="vocab-list" class="vocab-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="../shared/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

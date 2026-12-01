@@ -1,0 +1,1533 @@
+(function () {
+  'use strict';
+
+  const { loadSettings, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
+  const { renderTokenizedFragment } = globalThis.YTLR_TOKENIZER;
+
+  const BRIDGE_SOURCE = 'YTLR_BRIDGE';
+  const CONTENT_SOURCE = 'YTLR_CONTENT';
+
+  const state = {
+    settings: null,
+    videoId: '',
+    tracks: [],
+    selectedVssId: '',
+    cues: [],
+    activeCueIndex: -1,
+    domFallbackText: '',
+    lastRenderedOverlayText: null,
+    lastRenderedOverlayCn: null,
+    lineTranslations: new Map(),
+    pendingLineTranslations: new Set(),
+    savedWords: new Set(),
+    dictCache: new Map(),
+    cueRowElements: [],
+    filteredCueIndices: null,
+    searchQuery: '',
+    sidebarCollapsed: false,
+    manualScrollUntil: 0,
+    tooltip: {
+      visible: false,
+      pinned: false,
+      pausedByHover: false,
+      pausedByClick: false,
+      word: '',
+      displayWord: '',
+      context: '',
+      entry: null,
+      anchorEl: null,
+      hoverIntentTimer: null,
+      hideTimer: null,
+      lookupSeq: 0
+    }
+  };
+
+  let playerEl = null;
+  let videoEl = null;
+  let overlayEl = null;
+  let overlayBoxEl = null;
+  let overlayEnEl = null;
+  let overlayCnEl = null;
+  let playerBtnEl = null;
+  let sidebarEl = null;
+  let sidebarStatusEl = null;
+  let trackSelectEl = null;
+  let searchInputEl = null;
+  let cueListEl = null;
+  let tooltipEl = null;
+
+  let syncTimer = null;
+  let playerObserver = null;
+  let captionDomObserver = null;
+  let secondaryObserver = null;
+  let renderBatchToken = 0;
+  let cachedVoices = [];
+
+  function initVoices() {
+    if (!('speechSynthesis' in window)) return;
+    cachedVoices = window.speechSynthesis.getVoices() || [];
+    window.speechSynthesis.addEventListener('voiceschanged', () => {
+      cachedVoices = window.speechSynthesis.getVoices() || [];
+    });
+  }
+
+  function sendRuntimeMessage(msg) {
+    return new Promise((resolve) => {
+      try {
+        if (!chrome?.runtime?.id) {
+          resolve(null);
+          return;
+        }
+        chrome.runtime.sendMessage(msg, (response) => {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          resolve(response);
+        });
+      } catch (_err) {
+        resolve(null);
+      }
+    });
+  }
+
+  function postToBridge(type, payload) {
+    window.postMessage(
+      {
+        source: CONTENT_SOURCE,
+        type,
+        payload
+      },
+      '*'
+    );
+  }
+
+  function getWatchVideoId() {
+    if (location.pathname !== '/watch') return '';
+    try {
+      return new URLSearchParams(location.search).get('v') || '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function formatTimestamp(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function findCueIndexAt(timeMs) {
+    const cues = state.cues;
+    if (!cues || cues.length === 0) return -1;
+    let lo = 0;
+    let hi = cues.length - 1;
+    let candidate = -1;
+
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cues[mid].startMs <= timeMs) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    if (candidate >= 0 && timeMs <= cues[candidate].endMs) {
+      return candidate;
+    }
+    return -1;
+  }
+
+  // ==================== Audio Pronunciation ====================
+  let speakTtsTimer = null;
+
+  function pickTtsVoice(accent) {
+    if (!cachedVoices.length && 'speechSynthesis' in window) {
+      cachedVoices = window.speechSynthesis.getVoices() || [];
+    }
+    const targetPrefix = accent === 'uk' ? 'en-gb' : 'en-us';
+    const preferredNames =
+      accent === 'uk'
+        ? ['Google UK English', 'Microsoft Sonia', 'Microsoft Ryan', 'Daniel', 'Kate']
+        : ['Google US English', 'Microsoft Aria', 'Microsoft Jenny', 'Samantha', 'Alex'];
+
+    for (const name of preferredNames) {
+      const hit = cachedVoices.find((v) => v.name.includes(name));
+      if (hit) return hit;
+    }
+    const exactLocale = cachedVoices.find((v) => v.lang?.toLowerCase().startsWith(targetPrefix));
+    if (exactLocale) return exactLocale;
+    return cachedVoices.find((v) => v.lang?.toLowerCase().startsWith('en')) || null;
+  }
+
+  function speakWithTTS(word) {
+    if (!word || !('speechSynthesis' in window)) return;
+    try {
+      clearTimeout(speakTtsTimer);
+      window.speechSynthesis.cancel();
+      speakTtsTimer = setTimeout(() => {
+        try {
+          const utter = new SpeechSynthesisUtterance(word);
+          const accent = state.settings?.accent || 'us';
+          utter.lang = accent === 'uk' ? 'en-GB' : 'en-US';
+          utter.rate = Math.min(1.5, Math.max(0.6, Number(state.settings?.speechRate) || 1.0));
+          const voice = pickTtsVoice(accent);
+          if (voice) utter.voice = voice;
+          window.speechSynthesis.speak(utter);
+        } catch (_e) {}
+      }, 20);
+    } catch (_err) {}
+  }
+
+  async function pronounceWord(word, audioUrlHint) {
+    if (!word) return;
+    const speakBtn = tooltipEl?.querySelector('.ytlr-tt-speak-btn');
+    if (speakBtn) {
+      speakBtn.classList.add('ytlr-speaking');
+      setTimeout(() => speakBtn.classList.remove('ytlr-speaking'), 700);
+    }
+
+    if (state.settings?.audioEngine === 'tts') {
+      speakWithTTS(word);
+      return;
+    }
+
+    const res = await sendRuntimeMessage({
+      type: 'PLAY_WORD_AUDIO',
+      word,
+      audioUrl: audioUrlHint || '',
+      accent: state.settings?.accent || 'us',
+      rate: state.settings?.speechRate || 1.0
+    });
+
+    if (!res?.ok) {
+      speakWithTTS(word);
+    }
+  }
+
+  // ==================== Dictionary Tooltip ====================
+  function getTooltipMountRoot() {
+    return document.fullscreenElement || document.body;
+  }
+
+  function ensureTooltipEl() {
+    if (!tooltipEl) {
+      tooltipEl = document.createElement('div');
+      tooltipEl.className = 'ytlr-tooltip ytlr-hidden';
+
+      tooltipEl.addEventListener('mouseenter', () => {
+        clearTimeout(state.tooltip.hideTimer);
+      });
+      tooltipEl.addEventListener('mouseleave', () => {
+        if (!state.tooltip.pinned) {
+          scheduleHideTooltip(220);
+        }
+      });
+      ['click', 'mousedown', 'mouseup', 'dblclick'].forEach((evtName) => {
+        tooltipEl.addEventListener(evtName, (e) => e.stopPropagation());
+      });
+    }
+
+    const mountRoot = getTooltipMountRoot();
+    if (tooltipEl.parentElement !== mountRoot) {
+      mountRoot.appendChild(tooltipEl);
+    }
+    return tooltipEl;
+  }
+
+  function clearChildren(el) {
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
+    }
+  }
+
+  function renderTooltipContent(loading, entry) {
+    const el = ensureTooltipEl();
+    clearChildren(el);
+
+    // Header
+    const header = document.createElement('div');
+    header.className = 'ytlr-tt-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'ytlr-tt-title-wrap';
+
+    const wordEl = document.createElement('span');
+    wordEl.className = 'ytlr-tt-word';
+    wordEl.textContent = state.tooltip.displayWord || state.tooltip.word;
+    titleWrap.appendChild(wordEl);
+
+    if (entry?.lemma) {
+      const lemmaEl = document.createElement('span');
+      lemmaEl.className = 'ytlr-tt-lemma';
+      lemmaEl.textContent = `原形: ${entry.lemma}`;
+      titleWrap.appendChild(lemmaEl);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'ytlr-tt-actions';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ytlr-tt-icon-btn';
+    const isSaved = state.savedWords.has(state.tooltip.word.toLowerCase());
+    if (isSaved) saveBtn.classList.add('ytlr-saved');
+    saveBtn.title = isSaved ? '从生词本移除' : '加入生词本';
+    saveBtn.textContent = isSaved ? '★' : '☆';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSaveCurrentWord();
+    });
+    actions.appendChild(saveBtn);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ytlr-tt-icon-btn';
+    closeBtn.title = '关闭';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideTooltip(true);
+    });
+    actions.appendChild(closeBtn);
+
+    header.appendChild(titleWrap);
+    header.appendChild(actions);
+    el.appendChild(header);
+
+    // Phonetic & Speak button row
+    const phoneticRow = document.createElement('div');
+    phoneticRow.className = 'ytlr-tt-phonetic-row';
+
+    const speakBtn = document.createElement('button');
+    speakBtn.type = 'button';
+    speakBtn.className = 'ytlr-tt-speak-btn';
+    speakBtn.title = '点击发音';
+
+    const accentTag = document.createElement('span');
+    accentTag.className = 'ytlr-tt-accent-tag';
+    accentTag.textContent = (state.settings?.accent || 'us') === 'uk' ? '英' : '美';
+
+    const speakerIcon = document.createElement('span');
+    speakerIcon.textContent = '🔊';
+
+    const ipaSpan = document.createElement('span');
+    ipaSpan.className = 'ytlr-tt-ipa';
+    ipaSpan.textContent = entry?.phonetic || (loading ? '查询音标中...' : '点击朗读');
+
+    speakBtn.appendChild(speakerIcon);
+    speakBtn.appendChild(accentTag);
+    speakBtn.appendChild(ipaSpan);
+    speakBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pronounceWord(state.tooltip.word, entry?.audioUrl);
+    });
+    phoneticRow.appendChild(speakBtn);
+
+    // Show alternate accent phonetic if different
+    if (entry?.phoneticUs && entry?.phoneticUk && entry.phoneticUs !== entry.phoneticUk) {
+      const altIpa = document.createElement('span');
+      altIpa.className = 'ytlr-tt-lemma';
+      const isUk = state.settings?.accent === 'uk';
+      altIpa.textContent = isUk ? `美 ${entry.phoneticUs}` : `英 ${entry.phoneticUk}`;
+      phoneticRow.appendChild(altIpa);
+    }
+
+    el.appendChild(phoneticRow);
+
+    const divider = document.createElement('div');
+    divider.className = 'ytlr-tt-divider';
+    el.appendChild(divider);
+
+    if (loading && !entry) {
+      const loadingEl = document.createElement('div');
+      loadingEl.className = 'ytlr-tt-loading';
+      loadingEl.textContent = '正在查询中文释义与音标...';
+      el.appendChild(loadingEl);
+      return;
+    }
+
+    // Chinese Explanations
+    const cnList = document.createElement('div');
+    cnList.className = 'ytlr-tt-cn-list';
+
+    if (Array.isArray(entry?.chineseMeanings) && entry.chineseMeanings.length > 0) {
+      for (const item of entry.chineseMeanings.slice(0, 5)) {
+        const row = document.createElement('div');
+        row.className = 'ytlr-tt-cn-item';
+
+        if (item.pos) {
+          const posBadge = document.createElement('span');
+          posBadge.className = 'ytlr-tt-pos';
+          posBadge.textContent = item.pos;
+          row.appendChild(posBadge);
+        }
+
+        const textSpan = document.createElement('span');
+        textSpan.className = 'ytlr-tt-meaning-text';
+        textSpan.textContent = Array.isArray(item.meanings) ? item.meanings.join('；') : '';
+        row.appendChild(textSpan);
+        cnList.appendChild(row);
+      }
+    } else {
+      const row = document.createElement('div');
+      row.className = 'ytlr-tt-cn-item';
+      row.textContent = entry?.chineseSummary || '未找到中文释义';
+      cnList.appendChild(row);
+    }
+    el.appendChild(cnList);
+
+    if (entry?.contractionNote) {
+      const note = document.createElement('div');
+      note.className = 'ytlr-tt-contraction';
+      note.textContent = `完整形式: ${entry.contractionNote}`;
+      el.appendChild(note);
+    }
+
+    // Compact English definition / example
+    if (Array.isArray(entry?.englishDefinitions) && entry.englishDefinitions.length > 0) {
+      const enSec = document.createElement('div');
+      enSec.className = 'ytlr-tt-en-section';
+      const firstDef = entry.englishDefinitions[0];
+      const defEl = document.createElement('div');
+      defEl.className = 'ytlr-tt-en-def';
+      defEl.textContent = `${firstDef.pos ? `(${firstDef.pos}) ` : ''}${firstDef.definition}`;
+      enSec.appendChild(defEl);
+
+      if (firstDef.example) {
+        const exEl = document.createElement('div');
+        exEl.className = 'ytlr-tt-en-example';
+        exEl.textContent = `"${firstDef.example}"`;
+        enSec.appendChild(exEl);
+      }
+      el.appendChild(enSec);
+    }
+
+    const footer = document.createElement('div');
+    footer.className = 'ytlr-tt-footer';
+    const hint = document.createElement('span');
+    hint.textContent = state.tooltip.pinned ? '已固定 · 点击空白处或 × 关闭' : '点击单词可固定卡片';
+    footer.appendChild(hint);
+    el.appendChild(footer);
+  }
+
+  function positionTooltip(anchorEl) {
+    if (!tooltipEl || !anchorEl || !anchorEl.isConnected) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const ttRect = tooltipEl.getBoundingClientRect();
+    const margin = 12;
+
+    let left = rect.left + rect.width / 2 - ttRect.width / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - ttRect.width - margin));
+
+    let top = rect.top - ttRect.height - 10;
+    if (top < margin) {
+      top = rect.bottom + 10;
+    }
+    if (top + ttRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, window.innerHeight - ttRect.height - margin);
+    }
+
+    tooltipEl.style.left = `${Math.round(left)}px`;
+    tooltipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function setActiveWordHighlight(wordEl) {
+    if (state.tooltip.anchorEl && state.tooltip.anchorEl !== wordEl) {
+      state.tooltip.anchorEl.classList.remove('ytlr-word-active');
+    }
+    if (wordEl) {
+      wordEl.classList.add('ytlr-word-active');
+    }
+    state.tooltip.anchorEl = wordEl || null;
+  }
+
+  async function showWordTooltip(wordEl, options) {
+    const word = wordEl?.dataset?.word;
+    if (!word) return;
+
+    const pinned = Boolean(options?.pinned);
+    const shouldPronounce = Boolean(options?.pronounce);
+
+    clearTimeout(state.tooltip.hideTimer);
+    setActiveWordHighlight(wordEl);
+
+    // Handle playback pausing cleanly
+    if (videoEl && !videoEl.paused) {
+      if (pinned && state.settings?.autoPauseOnHover !== false) {
+        videoEl.pause();
+        state.tooltip.pausedByClick = true;
+        state.tooltip.pausedByHover = false;
+      } else if (!pinned && state.settings?.autoPauseOnHover) {
+        videoEl.pause();
+        state.tooltip.pausedByHover = true;
+      }
+    } else if (pinned && state.tooltip.pausedByHover) {
+      // Promote hover pause to click pause so leaving tooltip won't unexpectedly unpause
+      state.tooltip.pausedByHover = false;
+      state.tooltip.pausedByClick = true;
+    }
+
+    state.tooltip.visible = true;
+    state.tooltip.pinned = pinned;
+    state.tooltip.word = word;
+    state.tooltip.displayWord = wordEl.dataset.display || word;
+    state.tooltip.context = wordEl.dataset.context || '';
+    state.tooltip.lookupSeq += 1;
+    const seq = state.tooltip.lookupSeq;
+
+    const accent = state.settings?.accent || 'us';
+    const cacheKey = `${word}::${accent}`;
+    const cached = state.dictCache.get(cacheKey) || null;
+
+    state.tooltip.entry = cached;
+    const tt = ensureTooltipEl();
+    renderTooltipContent(!cached, cached);
+    tt.classList.remove('ytlr-hidden');
+    positionTooltip(wordEl);
+
+    if (cached) {
+      if (shouldPronounce) {
+        pronounceWord(word, cached.audioUrl);
+      }
+      return;
+    }
+
+    if (shouldPronounce) {
+      pronounceWord(word, '');
+    }
+
+    const res = await sendRuntimeMessage({
+      type: 'LOOKUP_WORD',
+      word,
+      accent
+    });
+
+    if (seq !== state.tooltip.lookupSeq || !state.tooltip.visible) return;
+
+    const entry = res?.entry || {
+      word,
+      phonetic: '',
+      chineseMeanings: [{ pos: '', meanings: ['未查询到释义'] }],
+      chineseSummary: '未查询到释义'
+    };
+
+    if (res?.ok && res?.entry) {
+      state.dictCache.set(cacheKey, entry);
+    }
+
+    state.tooltip.entry = entry;
+    renderTooltipContent(false, entry);
+    positionTooltip(wordEl);
+  }
+
+  function scheduleHideTooltip(delayMs = 220) {
+    clearTimeout(state.tooltip.hideTimer);
+    state.tooltip.hideTimer = setTimeout(() => {
+      if (!state.tooltip.pinned) {
+        hideTooltip(true);
+      }
+    }, delayMs);
+  }
+
+  function hideTooltip(resumeIfPausedByExt = false) {
+    clearTimeout(state.tooltip.hoverIntentTimer);
+    clearTimeout(state.tooltip.hideTimer);
+
+    const wasPausedByHover = state.tooltip.pausedByHover;
+    const wasPausedByClick = state.tooltip.pausedByClick;
+
+    state.tooltip.visible = false;
+    state.tooltip.pinned = false;
+    state.tooltip.pausedByHover = false;
+    state.tooltip.pausedByClick = false;
+    state.tooltip.lookupSeq += 1;
+    setActiveWordHighlight(null);
+
+    if (tooltipEl) {
+      tooltipEl.classList.add('ytlr-hidden');
+    }
+
+    if (resumeIfPausedByExt && videoEl && videoEl.paused && (wasPausedByHover || wasPausedByClick)) {
+      videoEl.play().catch(() => {});
+    }
+  }
+
+  async function toggleSaveCurrentWord() {
+    const word = state.tooltip.word?.toLowerCase();
+    if (!word) return;
+
+    if (state.savedWords.has(word)) {
+      state.savedWords.delete(word);
+      await sendRuntimeMessage({ type: 'REMOVE_VOCAB', word });
+    } else {
+      state.savedWords.add(word);
+      const entry = state.tooltip.entry;
+      await sendRuntimeMessage({
+        type: 'SAVE_VOCAB',
+        item: {
+          word,
+          phonetic: entry?.phonetic || '',
+          chineseSummary: entry?.chineseSummary || '',
+          context: state.tooltip.context || ''
+        }
+      });
+    }
+
+    refreshSavedWordMarks();
+    if (state.tooltip.visible) {
+      renderTooltipContent(false, state.tooltip.entry);
+      positionTooltip(state.tooltip.anchorEl);
+    }
+  }
+
+  function refreshSavedWordMarks() {
+    document.querySelectorAll('.ytlr-word').forEach((el) => {
+      const w = el.dataset.word;
+      if (w && state.savedWords.has(w)) {
+        el.classList.add('ytlr-word-saved');
+      } else {
+        el.classList.remove('ytlr-word-saved');
+      }
+    });
+  }
+
+  function attachWordDelegation(container) {
+    if (!container || container.dataset.ytlrWordBound) return;
+    container.dataset.ytlrWordBound = '1';
+
+    container.addEventListener('mouseover', (e) => {
+      if (!state.settings?.enabled) return;
+      if (state.settings.triggerMode === 'click') return;
+
+      const wordEl = e.target?.closest?.('.ytlr-word');
+      if (!wordEl || wordEl.contains(e.relatedTarget)) return;
+
+      clearTimeout(state.tooltip.hideTimer);
+      clearTimeout(state.tooltip.hoverIntentTimer);
+
+      if (state.tooltip.pinned && state.tooltip.anchorEl === wordEl) return;
+
+      state.tooltip.hoverIntentTimer = setTimeout(() => {
+        if (!wordEl.isConnected) return;
+        showWordTooltip(wordEl, {
+          pinned: false,
+          pronounce: state.settings.autoPronounceOnHover !== false
+        });
+      }, 135);
+    });
+
+    container.addEventListener('mouseout', (e) => {
+      const wordEl = e.target?.closest?.('.ytlr-word');
+      if (!wordEl || wordEl.contains(e.relatedTarget)) return;
+      clearTimeout(state.tooltip.hoverIntentTimer);
+      if (!state.tooltip.pinned) {
+        scheduleHideTooltip(220);
+      }
+    });
+
+    container.addEventListener('click', (e) => {
+      if (!state.settings?.enabled) return;
+      const wordEl = e.target?.closest?.('.ytlr-word');
+      if (!wordEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearTimeout(state.tooltip.hoverIntentTimer);
+      showWordTooltip(wordEl, {
+        pinned: true,
+        pronounce: true
+      });
+    });
+
+    ['mousedown', 'mouseup', 'dblclick'].forEach((evt) => {
+      container.addEventListener(evt, (e) => {
+        if (e.target?.closest?.('.ytlr-word')) {
+          e.stopPropagation();
+        }
+      });
+    });
+  }
+
+  // ==================== Player Overlay ====================
+  function buildOverlay() {
+    if (!playerEl) return;
+    if (!overlayEl) {
+      overlayEl = document.createElement('div');
+      overlayEl.className = 'ytlr-overlay ytlr-hidden';
+
+      overlayBoxEl = document.createElement('div');
+      overlayBoxEl.className = 'ytlr-overlay-box';
+
+      // Quick floating mini-actions above overlay
+      const actions = document.createElement('div');
+      actions.className = 'ytlr-overlay-actions';
+
+      const cnBtn = document.createElement('button');
+      cnBtn.type = 'button';
+      cnBtn.className = 'ytlr-mini-btn ytlr-mini-cn';
+      cnBtn.textContent = '中译';
+      cnBtn.title = '切换双语整句翻译';
+      cnBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleSetting('showLineTranslation');
+      });
+
+      const pauseBtn = document.createElement('button');
+      pauseBtn.type = 'button';
+      pauseBtn.className = 'ytlr-mini-btn ytlr-mini-pause';
+      pauseBtn.textContent = '悬停暂停';
+      pauseBtn.title = '悬停查词时自动暂停视频';
+      pauseBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleSetting('autoPauseOnHover');
+      });
+
+      const sbBtn = document.createElement('button');
+      sbBtn.type = 'button';
+      sbBtn.className = 'ytlr-mini-btn ytlr-mini-sb';
+      sbBtn.textContent = '字幕列表';
+      sbBtn.title = '显示/隐藏右侧字幕栏';
+      sbBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleSetting('showSidebar');
+      });
+
+      actions.appendChild(cnBtn);
+      actions.appendChild(pauseBtn);
+      actions.appendChild(sbBtn);
+      overlayBoxEl.appendChild(actions);
+
+      overlayEnEl = document.createElement('div');
+      overlayEnEl.className = 'ytlr-sub-en';
+
+      overlayCnEl = document.createElement('div');
+      overlayCnEl.className = 'ytlr-sub-cn ytlr-hidden';
+
+      overlayBoxEl.appendChild(overlayEnEl);
+      overlayBoxEl.appendChild(overlayCnEl);
+      overlayEl.appendChild(overlayBoxEl);
+
+      ['click', 'mousedown', 'mouseup', 'dblclick'].forEach((evt) => {
+        overlayBoxEl.addEventListener(evt, (e) => e.stopPropagation());
+      });
+
+      attachWordDelegation(overlayEnEl);
+    }
+
+    if (overlayEl.parentElement !== playerEl) {
+      playerEl.appendChild(overlayEl);
+    }
+    applySettingsToUI();
+  }
+
+  function updateOverlayControlsOffset() {
+    if (!overlayEl || !playerEl) return;
+    const isAutohide = playerEl.classList.contains('ytp-autohide');
+    overlayEl.classList.toggle('ytlr-controls-visible', !isAutohide);
+  }
+
+  function ensurePlayerControlButton() {
+    if (!playerEl) return;
+    const rightControls = playerEl.querySelector('.ytp-right-controls');
+    if (!rightControls) return;
+
+    if (!playerBtnEl) {
+      playerBtnEl = document.createElement('button');
+      playerBtnEl.type = 'button';
+      playerBtnEl.className = 'ytp-button ytlr-player-btn';
+      playerBtnEl.title = 'YouTube Language Reactor (开关互动英文字幕)';
+
+      const badge = document.createElement('span');
+      badge.className = 'ytlr-player-badge';
+      badge.textContent = 'LR';
+      playerBtnEl.appendChild(badge);
+
+      playerBtnEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleSetting('enabled');
+      });
+    }
+
+    if (playerBtnEl.parentElement !== rightControls) {
+      rightControls.insertBefore(playerBtnEl, rightControls.firstChild);
+    }
+    updatePlayerBtnState();
+  }
+
+  function updatePlayerBtnState() {
+    if (!playerBtnEl) return;
+    playerBtnEl.classList.toggle('ytlr-btn-on', Boolean(state.settings?.enabled));
+  }
+
+  // ==================== Side Transcript Panel ====================
+  function buildSidebar() {
+    if (!sidebarEl) {
+      sidebarEl = document.createElement('div');
+      sidebarEl.className = 'ytlr-sidebar';
+
+      // Header
+      const header = document.createElement('div');
+      header.className = 'ytlr-sb-header';
+
+      const brand = document.createElement('div');
+      brand.className = 'ytlr-sb-brand';
+
+      const logo = document.createElement('span');
+      logo.className = 'ytlr-sb-logo';
+      logo.textContent = 'LR';
+
+      const titleWrap = document.createElement('div');
+      titleWrap.style.minWidth = '0';
+      const title = document.createElement('div');
+      title.className = 'ytlr-sb-title';
+      title.textContent = 'Language Reactor · EN→中';
+      sidebarStatusEl = document.createElement('div');
+      sidebarStatusEl.className = 'ytlr-sb-status';
+      sidebarStatusEl.textContent = '等待加载英文字幕...';
+
+      titleWrap.appendChild(title);
+      titleWrap.appendChild(sidebarStatusEl);
+      brand.appendChild(logo);
+      brand.appendChild(titleWrap);
+
+      const headerActions = document.createElement('div');
+      headerActions.className = 'ytlr-sb-header-actions';
+
+      const enableBtn = document.createElement('button');
+      enableBtn.type = 'button';
+      enableBtn.className = 'ytlr-sb-btn ytlr-sb-enable-btn';
+      enableBtn.textContent = '已开启';
+      enableBtn.addEventListener('click', () => toggleSetting('enabled'));
+
+      const collapseBtn = document.createElement('button');
+      collapseBtn.type = 'button';
+      collapseBtn.className = 'ytlr-sb-btn ytlr-sb-collapse-btn';
+      collapseBtn.textContent = '收起';
+      collapseBtn.addEventListener('click', () => {
+        state.sidebarCollapsed = !state.sidebarCollapsed;
+        sidebarEl.classList.toggle('ytlr-collapsed', state.sidebarCollapsed);
+        collapseBtn.textContent = state.sidebarCollapsed ? '展开' : '收起';
+      });
+
+      headerActions.appendChild(enableBtn);
+      headerActions.appendChild(collapseBtn);
+      header.appendChild(brand);
+      header.appendChild(headerActions);
+      sidebarEl.appendChild(header);
+
+      // Controls
+      const controls = document.createElement('div');
+      controls.className = 'ytlr-sb-controls';
+
+      const row1 = document.createElement('div');
+      row1.className = 'ytlr-sb-row';
+
+      trackSelectEl = document.createElement('select');
+      trackSelectEl.className = 'ytlr-sb-select';
+      trackSelectEl.title = '选择字幕轨道';
+      trackSelectEl.addEventListener('change', () => {
+        state.selectedVssId = trackSelectEl.value;
+        state.cues = [];
+        state.activeCueIndex = -1;
+        postToBridge('REQUEST_SUBTITLES', {
+          videoId: state.videoId,
+          preferredVssId: state.selectedVssId
+        });
+      });
+
+      searchInputEl = document.createElement('input');
+      searchInputEl.type = 'search';
+      searchInputEl.className = 'ytlr-sb-search';
+      searchInputEl.placeholder = '搜索字幕词句...';
+      searchInputEl.addEventListener('input', () => {
+        state.searchQuery = searchInputEl.value.trim().toLowerCase();
+        renderSidebarCueList();
+      });
+
+      row1.appendChild(trackSelectEl);
+      row1.appendChild(searchInputEl);
+
+      const row2 = document.createElement('div');
+      row2.className = 'ytlr-sb-row';
+
+      const toggles = [
+        { key: 'showLineTranslation', label: '中文译文', cls: 'ytlr-sb-cn-btn' },
+        { key: 'autoPauseOnHover', label: '悬停暂停', cls: 'ytlr-sb-pause-btn' },
+        { key: 'autoPronounceOnHover', label: '悬停发音', cls: 'ytlr-sb-pron-btn' },
+        { key: 'autoScrollSidebar', label: '自动跟随', cls: 'ytlr-sb-scroll-btn' }
+      ];
+
+      for (const t of toggles) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `ytlr-sb-btn ${t.cls}`;
+        btn.textContent = t.label;
+        btn.addEventListener('click', () => toggleSetting(t.key));
+        row2.appendChild(btn);
+      }
+
+      controls.appendChild(row1);
+      controls.appendChild(row2);
+      sidebarEl.appendChild(controls);
+
+      // Cue List
+      cueListEl = document.createElement('div');
+      cueListEl.className = 'ytlr-cue-list';
+      cueListEl.addEventListener(
+        'wheel',
+        () => {
+          state.manualScrollUntil = Date.now() + 4500;
+        },
+        { passive: true }
+      );
+      attachWordDelegation(cueListEl);
+      sidebarEl.appendChild(cueListEl);
+    }
+
+    mountSidebarIntoSecondary();
+    applySettingsToUI();
+  }
+
+  function mountSidebarIntoSecondary() {
+    if (!sidebarEl || !state.videoId) return;
+    const secondary =
+      document.querySelector('ytd-watch-flexy #secondary-inner') ||
+      document.querySelector('ytd-watch-flexy #secondary');
+    if (secondary && sidebarEl.parentElement !== secondary) {
+      secondary.insertBefore(sidebarEl, secondary.firstChild);
+    }
+  }
+
+  function updateTrackSelector() {
+    if (!trackSelectEl) return;
+    clearChildren(trackSelectEl);
+
+    const engTracks = state.tracks.filter((t) => {
+      const l = (t.languageCode || '').toLowerCase();
+      return l === 'en' || l.startsWith('en-');
+    });
+    const list = engTracks.length > 0 ? engTracks : state.tracks;
+
+    if (list.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无可用字幕轨';
+      trackSelectEl.appendChild(opt);
+      return;
+    }
+
+    for (const track of list) {
+      const opt = document.createElement('option');
+      opt.value = track.vssId || track.languageCode;
+      opt.textContent = track.name || track.languageCode;
+      if (track.vssId === state.selectedVssId) {
+        opt.selected = true;
+      }
+      trackSelectEl.appendChild(opt);
+    }
+  }
+
+  function createCueRowElement(cue, idx) {
+    const row = document.createElement('div');
+    row.className = 'ytlr-cue-row';
+    row.dataset.cueIndex = String(idx);
+
+    const timeBadge = document.createElement('span');
+    timeBadge.className = 'ytlr-cue-time';
+    timeBadge.textContent = formatTimestamp(cue.startMs);
+    timeBadge.title = '跳转到此句';
+    timeBadge.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (videoEl) {
+        videoEl.currentTime = cue.startMs / 1000;
+        videoEl.play().catch(() => {});
+      }
+    });
+
+    const body = document.createElement('div');
+    body.className = 'ytlr-cue-body';
+
+    const enDiv = document.createElement('div');
+    enDiv.className = 'ytlr-cue-en';
+    enDiv.appendChild(renderTokenizedFragment(cue.text));
+
+    const cnDiv = document.createElement('div');
+    cnDiv.className = 'ytlr-cue-cn';
+    if (!state.settings?.showLineTranslation) {
+      cnDiv.classList.add('ytlr-hidden');
+    } else {
+      cnDiv.textContent = state.lineTranslations.get(cue.text) || '';
+    }
+
+    body.appendChild(enDiv);
+    body.appendChild(cnDiv);
+    row.appendChild(timeBadge);
+    row.appendChild(body);
+
+    return row;
+  }
+
+  function renderSidebarCueList() {
+    if (!cueListEl) return;
+    renderBatchToken += 1;
+    const token = renderBatchToken;
+
+    clearChildren(cueListEl);
+    state.cueRowElements = new Array(state.cues.length);
+
+    if (state.cues.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ytlr-cue-empty';
+      empty.textContent =
+        state.domFallbackText
+          ? '正在使用实时屏幕字幕识别（可直接在视频底部字幕上悬停或点击查词）。'
+          : '当前视频暂未检测到英文字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。';
+      cueListEl.appendChild(empty);
+      return;
+    }
+
+    const q = state.searchQuery;
+    const indices = [];
+    for (let i = 0; i < state.cues.length; i++) {
+      if (!q || state.cues[i].text.toLowerCase().includes(q)) {
+        indices.push(i);
+      }
+    }
+
+    if (indices.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ytlr-cue-empty';
+      empty.textContent = `未找到包含 "${state.searchQuery}" 的字幕。`;
+      cueListEl.appendChild(empty);
+      return;
+    }
+
+    const CHUNK = 180;
+    let cursor = 0;
+
+    function appendChunk() {
+      if (token !== renderBatchToken) return;
+      const frag = document.createDocumentFragment();
+      const end = Math.min(cursor + CHUNK, indices.length);
+      for (; cursor < end; cursor++) {
+        const idx = indices[cursor];
+        const row = createCueRowElement(state.cues[idx], idx);
+        if (idx === state.activeCueIndex) {
+          row.classList.add('ytlr-cue-active');
+        }
+        state.cueRowElements[idx] = row;
+        frag.appendChild(row);
+      }
+      cueListEl.appendChild(frag);
+      refreshSavedWordMarks();
+
+      if (cursor < indices.length) {
+        requestAnimationFrame(appendChunk);
+      } else {
+        scrollToActiveCue(true);
+      }
+    }
+
+    appendChunk();
+  }
+
+  function scrollToActiveCue(force = false) {
+    if (!cueListEl || !state.settings?.autoScrollSidebar) return;
+    if (!force && Date.now() < state.manualScrollUntil) return;
+    const idx = state.activeCueIndex;
+    if (idx < 0) return;
+    const row = state.cueRowElements[idx];
+    if (!row || !row.isConnected) return;
+
+    const targetTop = row.offsetTop - cueListEl.clientHeight / 2 + row.clientHeight / 2;
+    cueListEl.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: force ? 'auto' : 'smooth'
+    });
+  }
+
+  function updateSidebarActiveCue(prevIdx, nextIdx) {
+    if (prevIdx >= 0 && state.cueRowElements[prevIdx]) {
+      state.cueRowElements[prevIdx].classList.remove('ytlr-cue-active');
+    }
+    if (nextIdx >= 0 && state.cueRowElements[nextIdx]) {
+      state.cueRowElements[nextIdx].classList.add('ytlr-cue-active');
+      scrollToActiveCue(false);
+    }
+  }
+
+  // ==================== Line Translation ====================
+  async function ensureLineTranslation(text, cueIdx) {
+    if (!text || !state.settings?.showLineTranslation) return;
+    if (state.lineTranslations.has(text)) {
+      applyLineTranslationToUI(text, cueIdx);
+      return;
+    }
+    if (state.pendingLineTranslations.has(text)) return;
+    state.pendingLineTranslations.add(text);
+
+    const res = await sendRuntimeMessage({
+      type: 'TRANSLATE_LINE',
+      text
+    });
+    state.pendingLineTranslations.delete(text);
+
+    if (res?.translation) {
+      state.lineTranslations.set(text, res.translation);
+      applyLineTranslationToUI(text, cueIdx);
+    }
+  }
+
+  function applyLineTranslationToUI(text, cueIdx) {
+    if (!state.settings?.showLineTranslation) return;
+    const translated = state.lineTranslations.get(text) || '';
+    if (!translated) return;
+
+    // Update overlay if this is still the active text
+    if (state.lastRenderedOverlayText === text && overlayCnEl) {
+      overlayCnEl.textContent = translated;
+      overlayCnEl.classList.remove('ytlr-hidden');
+    }
+
+    // Update sidebar row
+    if (typeof cueIdx === 'number' && cueIdx >= 0 && state.cueRowElements[cueIdx]) {
+      const cnEl = state.cueRowElements[cueIdx].querySelector('.ytlr-cue-cn');
+      if (cnEl) {
+        cnEl.textContent = translated;
+        cnEl.classList.remove('ytlr-hidden');
+      }
+    }
+  }
+
+  // ==================== Subtitle Sync Loop ====================
+  function updateNativeCaptionHiding() {
+    const hasSubtitles = state.cues.length > 0 || Boolean(state.domFallbackText);
+    const shouldHide = Boolean(state.settings?.enabled && state.videoId && hasSubtitles);
+    document.documentElement.classList.toggle('ytlr-hide-native-cc', shouldHide);
+  }
+
+  function renderOverlaySubtitle(text, cueIdx) {
+    if (!overlayEl || !overlayEnEl || !overlayCnEl) return;
+
+    const enabled = Boolean(state.settings?.enabled);
+    if (!enabled || !text) {
+      overlayEl.classList.add('ytlr-hidden');
+      state.lastRenderedOverlayText = null;
+      return;
+    }
+
+    overlayEl.classList.remove('ytlr-hidden');
+
+    if (state.lastRenderedOverlayText !== text) {
+      clearChildren(overlayEnEl);
+      overlayEnEl.appendChild(renderTokenizedFragment(text));
+      state.lastRenderedOverlayText = text;
+      refreshSavedWordMarks();
+    }
+
+    if (state.settings?.showLineTranslation) {
+      const cachedCn = state.lineTranslations.get(text) || '';
+      if (cachedCn) {
+        overlayCnEl.textContent = cachedCn;
+        overlayCnEl.classList.remove('ytlr-hidden');
+      } else {
+        overlayCnEl.textContent = '翻译中...';
+        overlayCnEl.classList.remove('ytlr-hidden');
+        ensureLineTranslation(text, cueIdx);
+      }
+
+      // Quietly prefetch next 2 cues for smooth bilingual playback
+      if (cueIdx >= 0) {
+        for (let k = 1; k <= 2; k++) {
+          const nextCue = state.cues[cueIdx + k];
+          if (nextCue && !state.lineTranslations.has(nextCue.text)) {
+            ensureLineTranslation(nextCue.text, cueIdx + k);
+          }
+        }
+      }
+    } else {
+      overlayCnEl.classList.add('ytlr-hidden');
+    }
+  }
+
+  function syncSubtitle() {
+    if (!state.videoId || !videoEl) return;
+
+    if (state.cues.length > 0) {
+      const timeMs = (videoEl.currentTime || 0) * 1000;
+      const nextIdx = findCueIndexAt(timeMs);
+      if (nextIdx !== state.activeCueIndex) {
+        const prevIdx = state.activeCueIndex;
+        state.activeCueIndex = nextIdx;
+        updateSidebarActiveCue(prevIdx, nextIdx);
+      }
+      const text = nextIdx >= 0 ? state.cues[nextIdx].text : '';
+      renderOverlaySubtitle(text, nextIdx);
+    } else if (state.domFallbackText) {
+      renderOverlaySubtitle(state.domFallbackText, -1);
+    } else {
+      renderOverlaySubtitle('', -1);
+    }
+  }
+
+  function startSyncTimer() {
+    stopSyncTimer();
+    syncTimer = setInterval(syncSubtitle, 100);
+  }
+
+  function stopSyncTimer() {
+    if (syncTimer) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+  }
+
+  // ==================== Settings & Controls ====================
+  async function toggleSetting(key) {
+    const current = Boolean(state.settings?.[key]);
+    const next = await saveSettings({ [key]: !current });
+    state.settings = next;
+    applySettingsToUI();
+  }
+
+  function applySettingsToUI() {
+    const s = state.settings;
+    if (!s) return;
+
+    if (overlayEl) {
+      overlayEl.style.setProperty('--ytlr-font-size', `${s.fontSize || 24}px`);
+    }
+
+    updatePlayerBtnState();
+    updateNativeCaptionHiding();
+
+    // Mini buttons inside overlay
+    overlayBoxEl?.querySelector('.ytlr-mini-cn')?.classList.toggle('ytlr-active', Boolean(s.showLineTranslation));
+    overlayBoxEl?.querySelector('.ytlr-mini-pause')?.classList.toggle('ytlr-active', Boolean(s.autoPauseOnHover));
+    overlayBoxEl?.querySelector('.ytlr-mini-sb')?.classList.toggle('ytlr-active', Boolean(s.showSidebar));
+
+    // Sidebar visibility & controls
+    if (sidebarEl) {
+      sidebarEl.classList.toggle('ytlr-hidden', !s.showSidebar || !state.videoId);
+      const enBtn = sidebarEl.querySelector('.ytlr-sb-enable-btn');
+      if (enBtn) {
+        enBtn.textContent = s.enabled ? '已开启' : '已关闭';
+        enBtn.classList.toggle('ytlr-active', Boolean(s.enabled));
+      }
+      sidebarEl.querySelector('.ytlr-sb-cn-btn')?.classList.toggle('ytlr-active', Boolean(s.showLineTranslation));
+      sidebarEl.querySelector('.ytlr-sb-pause-btn')?.classList.toggle('ytlr-active', Boolean(s.autoPauseOnHover));
+      sidebarEl.querySelector('.ytlr-sb-pron-btn')?.classList.toggle('ytlr-active', Boolean(s.autoPronounceOnHover));
+      sidebarEl.querySelector('.ytlr-sb-scroll-btn')?.classList.toggle('ytlr-active', Boolean(s.autoScrollSidebar));
+    }
+
+    // Toggle sidebar cue CN lines visibility
+    if (cueListEl) {
+      cueListEl.querySelectorAll('.ytlr-cue-cn').forEach((el) => {
+        el.classList.toggle('ytlr-hidden', !s.showLineTranslation);
+      });
+    }
+
+    syncSubtitle();
+  }
+
+  // ==================== Observers & Video Attachment ====================
+  function attachDomCaptionFallbackObserver() {
+    if (captionDomObserver) {
+      captionDomObserver.disconnect();
+      captionDomObserver = null;
+    }
+    if (!playerEl) return;
+
+    const readDomCaptions = () => {
+      if (state.cues.length > 0) return;
+      const segs = playerEl.querySelectorAll('.ytp-caption-window-container .ytp-caption-segment');
+      const parts = [];
+      segs.forEach((s) => {
+        const t = (s.textContent || '').trim();
+        if (t) parts.push(t);
+      });
+      const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+      if (text !== state.domFallbackText) {
+        state.domFallbackText = text;
+        updateNativeCaptionHiding();
+        syncSubtitle();
+      }
+    };
+
+    captionDomObserver = new MutationObserver(readDomCaptions);
+    captionDomObserver.observe(playerEl, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+
+  function attachPlayerElements() {
+    const nextPlayer = document.getElementById('movie_player');
+    const nextVideo = nextPlayer?.querySelector('video.html5-main-video') || document.querySelector('video.html5-main-video');
+
+    if (!nextPlayer || !nextVideo) return false;
+
+    if (playerEl !== nextPlayer) {
+      playerEl = nextPlayer;
+      if (playerObserver) playerObserver.disconnect();
+      playerObserver = new MutationObserver(updateOverlayControlsOffset);
+      playerObserver.observe(playerEl, { attributes: true, attributeFilter: ['class'] });
+      attachDomCaptionFallbackObserver();
+    }
+
+    if (videoEl !== nextVideo) {
+      videoEl = nextVideo;
+      videoEl.addEventListener('timeupdate', syncSubtitle);
+      videoEl.addEventListener('seeked', syncSubtitle);
+      videoEl.addEventListener('play', () => {
+        startSyncTimer();
+        // If user manually hit play, clear hover/click pause flags
+        state.tooltip.pausedByHover = false;
+        state.tooltip.pausedByClick = false;
+      });
+      videoEl.addEventListener('pause', () => {
+        stopSyncTimer();
+        syncSubtitle();
+      });
+    }
+
+    if (videoEl && !videoEl.paused && !syncTimer) {
+      startSyncTimer();
+    }
+
+    buildOverlay();
+    ensurePlayerControlButton();
+    buildSidebar();
+    updateOverlayControlsOffset();
+    return true;
+  }
+
+  function watchSecondaryContainer() {
+    if (secondaryObserver) secondaryObserver.disconnect();
+    const root = document.querySelector('ytd-app') || document.body;
+    let scheduled = false;
+    secondaryObserver = new MutationObserver(() => {
+      if (!state.videoId || scheduled) return;
+      if (
+        playerEl?.isConnected &&
+        videoEl?.isConnected &&
+        overlayEl?.isConnected &&
+        playerBtnEl?.isConnected &&
+        sidebarEl?.isConnected
+      ) {
+        return;
+      }
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        if (!state.videoId) return;
+        if (!playerEl?.isConnected || !overlayEl?.isConnected || !videoEl?.isConnected) {
+          attachPlayerElements();
+        }
+        mountSidebarIntoSecondary();
+        if (!playerBtnEl?.isConnected) {
+          ensurePlayerControlButton();
+        }
+      });
+    });
+    secondaryObserver.observe(root, { childList: true, subtree: true });
+  }
+
+  // ==================== Bridge Messages ====================
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || !event.data || event.data.source !== BRIDGE_SOURCE) return;
+    const { type, payload } = event.data;
+    if (!payload || payload.videoId !== state.videoId) return;
+
+    if (type === 'YTLR_TRACKS_FOUND') {
+      state.tracks = Array.isArray(payload.tracks) ? payload.tracks : [];
+      if (!state.selectedVssId && state.tracks.length > 0) {
+        const engManual = state.tracks.find((t) => (t.languageCode || '').toLowerCase().startsWith('en') && !t.isAuto);
+        const engAny = state.tracks.find((t) => (t.languageCode || '').toLowerCase().startsWith('en'));
+        const chosen = engManual || engAny;
+        if (chosen) state.selectedVssId = chosen.vssId || chosen.languageCode;
+      }
+      updateTrackSelector();
+    } else if (type === 'YTLR_SUBTITLES_LOADED') {
+      const cues = Array.isArray(payload.cues) ? payload.cues : [];
+      if (cues.length === 0) return;
+
+      // Prefer English track if incoming is English or we have no cues yet
+      const isEn = (payload.lang || '').toLowerCase().startsWith('en');
+      if (!isEn && state.cues.length > 0) return;
+
+      state.cues = cues;
+      state.domFallbackText = '';
+      state.activeCueIndex = -1;
+      if (sidebarStatusEl) {
+        sidebarStatusEl.textContent = `${isEn ? 'English' : payload.lang}${payload.isAuto ? ' (自动)' : ''} · ${cues.length} 句`;
+      }
+      updateNativeCaptionHiding();
+      renderSidebarCueList();
+      syncSubtitle();
+    } else if (type === 'YTLR_NO_ENGLISH_TRACK') {
+      if (state.cues.length === 0 && sidebarStatusEl) {
+        sidebarStatusEl.textContent = '未检测到英文字幕轨';
+        renderSidebarCueList();
+      }
+    }
+  });
+
+  // ==================== Navigation & Lifecycle ====================
+  function resetForVideo(newVideoId) {
+    hideTooltip(false);
+    stopSyncTimer();
+
+    state.videoId = newVideoId;
+    state.tracks = [];
+    state.selectedVssId = '';
+    state.cues = [];
+    state.activeCueIndex = -1;
+    state.domFallbackText = '';
+    state.lastRenderedOverlayText = null;
+    state.lineTranslations.clear();
+    state.pendingLineTranslations.clear();
+    state.searchQuery = '';
+    if (searchInputEl) searchInputEl.value = '';
+
+    updateNativeCaptionHiding();
+
+    if (!newVideoId) {
+      if (overlayEl) overlayEl.classList.add('ytlr-hidden');
+      if (sidebarEl) sidebarEl.classList.add('ytlr-hidden');
+      return;
+    }
+
+    if (sidebarStatusEl) {
+      sidebarStatusEl.textContent = '正在加载英文字幕...';
+    }
+    updateTrackSelector();
+    renderSidebarCueList();
+
+    const tryAttachAndRequest = (attempt) => {
+      if (state.videoId !== newVideoId) return;
+      attachPlayerElements();
+      applySettingsToUI();
+      postToBridge(attempt === 0 ? 'BRIDGE_READY' : 'REQUEST_SUBTITLES', {
+        videoId: newVideoId
+      });
+    };
+
+    tryAttachAndRequest(0);
+    setTimeout(() => {
+      if (state.videoId === newVideoId && state.cues.length === 0) {
+        tryAttachAndRequest(1);
+      }
+    }, 700);
+    setTimeout(() => {
+      if (state.videoId === newVideoId && state.cues.length === 0) {
+        tryAttachAndRequest(2);
+      }
+    }, 1800);
+  }
+
+  function checkRouteChange() {
+    const nextVideoId = getWatchVideoId();
+    if (nextVideoId !== state.videoId) {
+      resetForVideo(nextVideoId);
+    }
+  }
+
+  // ==================== Global Events ====================
+  document.addEventListener('click', (e) => {
+    if (!state.tooltip.visible) return;
+    if (tooltipEl?.contains(e.target) || e.target?.closest?.('.ytlr-word')) return;
+    hideTooltip(false);
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    if (tooltipEl && state.tooltip.visible) {
+      ensureTooltipEl();
+      positionTooltip(state.tooltip.anchorEl);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.tooltip.visible) {
+      hideTooltip(true);
+      return;
+    }
+
+    if (!state.settings?.enabled || !state.settings?.keyboardShortcuts) return;
+    if (!state.videoId || !videoEl || state.cues.length === 0) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+
+    const tag = document.activeElement?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable) {
+      return;
+    }
+
+    const key = e.key.toLowerCase();
+    if (key === 'a' || key === 's' || key === 'd') {
+      const timeMs = (videoEl.currentTime || 0) * 1000;
+      let idx = state.activeCueIndex;
+      if (idx < 0) {
+        idx = state.cues.findIndex((c) => c.startMs >= timeMs);
+        if (idx < 0) idx = state.cues.length - 1;
+      }
+
+      let targetIdx = idx;
+      if (key === 'a') targetIdx = Math.max(0, idx - 1);
+      else if (key === 'd') targetIdx = Math.min(state.cues.length - 1, idx + 1);
+
+      const targetCue = state.cues[targetIdx];
+      if (targetCue) {
+        e.preventDefault();
+        e.stopPropagation();
+        videoEl.currentTime = targetCue.startMs / 1000 + 0.01;
+      }
+    }
+  });
+
+  // Sync settings & vocab changes live from popup
+  if (chrome?.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes[STORAGE_KEYS.SETTINGS]) {
+        state.settings = globalThis.YTLR_SETTINGS.mergeSettings(changes[STORAGE_KEYS.SETTINGS].newValue);
+        applySettingsToUI();
+      }
+      if (changes[STORAGE_KEYS.VOCAB]) {
+        const list = Array.isArray(changes[STORAGE_KEYS.VOCAB].newValue)
+          ? changes[STORAGE_KEYS.VOCAB].newValue
+          : [];
+        state.savedWords = new Set(list.map((v) => v.word?.toLowerCase()).filter(Boolean));
+        refreshSavedWordMarks();
+      }
+    });
+  }
+
+  async function init() {
+    initVoices();
+    state.settings = await loadSettings();
+
+    const vocabRes = await sendRuntimeMessage({ type: 'GET_VOCAB' });
+    if (Array.isArray(vocabRes?.list)) {
+      state.savedWords = new Set(vocabRes.list.map((v) => v.word?.toLowerCase()).filter(Boolean));
+    }
+
+    watchSecondaryContainer();
+
+    window.addEventListener('yt-navigate-finish', checkRouteChange);
+    window.addEventListener('popstate', checkRouteChange);
+    setInterval(checkRouteChange, 900);
+
+    const initialId = getWatchVideoId();
+    if (initialId) {
+      resetForVideo(initialId);
+    }
+  }
+
+  init();
+})();

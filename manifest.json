@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Language Reactor (EN → 中文)",
+  "version": "1.0.0",
+  "description": "Language Reactor-style YouTube English subtitle viewer with hover/click pronunciation, IPA phonetics, Chinese explanations, and interactive transcript sidebar.",
+  "permissions": [
+    "storage",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://api.dictionaryapi.dev/*",
+    "https://dict.youdao.com/*",
+    "https://translate.googleapis.com/*",
+    "https://api.mymemory.translated.net/*"
+  ],
+  "background": {
+    "service_worker": "src/background/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "YouTube Language Reactor"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "src/injected/page-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "css": [
+        "src/content/styles.css"
+      ],
+      "js": [
+        "src/shared/settings.js",
+        "src/content/tokenizer.js",
+        "src/content/main.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

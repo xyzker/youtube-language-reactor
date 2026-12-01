@@ -1,0 +1,613 @@
+(function () {
+  'use strict';
+
+  if (window.__ytlrBridgeInstalled) return;
+  window.__ytlrBridgeInstalled = true;
+
+  const BRIDGE_SOURCE = 'YTLR_BRIDGE';
+  const CONTENT_SOURCE = 'YTLR_CONTENT';
+
+  const origFetch = window.fetch;
+  const origXhrOpen = XMLHttpRequest.prototype.open;
+  const origXhrSend = XMLHttpRequest.prototype.send;
+
+  const state = {
+    tracksByVideo: Object.create(null),
+    cuesByKey: Object.create(null),
+    inFlightByKey: Object.create(null)
+  };
+
+  function postToContent(type, payload) {
+    try {
+      window.postMessage(
+        {
+          source: BRIDGE_SOURCE,
+          type,
+          payload
+        },
+        '*'
+      );
+    } catch (_err) {
+      // Ignore postMessage failures
+    }
+  }
+
+  function decodeHtmlEntities(str) {
+    if (!str || typeof str !== 'string') return '';
+    const named = {
+      '&amp;': '&',
+      '&lt;': '<',
+      '&gt;': '>',
+      '&quot;': '"',
+      '&#39;': "'",
+      '&apos;': "'",
+      '&nbsp;': ' '
+    };
+    return str
+      .replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (m) => named[m.toLowerCase()] || m)
+      .replace(/&#(\d+);/g, (_m, dec) => {
+        const code = Number(dec);
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+        const code = parseInt(hex, 16);
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+      });
+  }
+
+  function cleanCueText(raw) {
+    if (!raw) return '';
+    return decodeHtmlEntities(String(raw))
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\u200B/g, '')
+      .replace(/\r?\n+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function normalizeCues(rawCues) {
+    if (!Array.isArray(rawCues) || rawCues.length === 0) return [];
+    const sorted = rawCues
+      .filter((c) => c && c.text && Number.isFinite(c.startMs))
+      .map((c) => ({
+        startMs: Math.max(0, Math.round(c.startMs)),
+        endMs: Math.max(Math.round(c.startMs) + 400, Math.round(c.endMs || c.startMs + 2500)),
+        text: c.text
+      }))
+      .sort((a, b) => a.startMs - b.startMs);
+
+    const deduped = [];
+    for (const cue of sorted) {
+      const prev = deduped[deduped.length - 1];
+      if (
+        prev &&
+        prev.text === cue.text &&
+        Math.abs(cue.startMs - prev.startMs) < 300
+      ) {
+        prev.endMs = Math.max(prev.endMs, cue.endMs);
+        continue;
+      }
+      deduped.push(cue);
+    }
+
+    // Clamp overlapping endMs (especially common in YouTube ASR json3 captions)
+    for (let i = 0; i < deduped.length - 1; i++) {
+      const curr = deduped[i];
+      const next = deduped[i + 1];
+      if (next.startMs > curr.startMs && curr.endMs > next.startMs) {
+        if (next.startMs - curr.startMs >= 150) {
+          curr.endMs = next.startMs;
+        }
+      }
+    }
+
+    return deduped;
+  }
+
+  function parseJson3(rawText) {
+    const data = JSON.parse(rawText);
+    if (!data || !Array.isArray(data.events)) return [];
+    const cues = [];
+    for (const ev of data.events) {
+      if (!ev || !Array.isArray(ev.segs) || typeof ev.tStartMs !== 'number') continue;
+      const joined = ev.segs.map((s) => (s && typeof s.utf8 === 'string' ? s.utf8 : '')).join('');
+      const text = cleanCueText(joined);
+      if (!text) continue;
+      const startMs = ev.tStartMs;
+      const durMs = typeof ev.dDurationMs === 'number' && ev.dDurationMs > 0 ? ev.dDurationMs : 2500;
+      cues.push({
+        startMs,
+        endMs: startMs + durMs,
+        text
+      });
+    }
+    return normalizeCues(cues);
+  }
+
+  function parseVttTime(str) {
+    const parts = str.trim().replace(',', '.').split(':');
+    if (parts.length === 2) {
+      return (Number(parts[0]) * 60 + Number(parts[1])) * 1000;
+    }
+    if (parts.length === 3) {
+      return (Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2])) * 1000;
+    }
+    return NaN;
+  }
+
+  function parseVtt(rawText) {
+    const lines = rawText.replace(/\r/g, '').split('\n');
+    const cues = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i].trim();
+      if (line.includes('-->')) {
+        const [startStr, endStrRaw] = line.split('-->');
+        const endStr = (endStrRaw || '').trim().split(/\s+/)[0];
+        const startMs = parseVttTime(startStr);
+        const endMs = parseVttTime(endStr);
+        i++;
+        const buf = [];
+        while (i < lines.length && lines[i].trim() !== '') {
+          buf.push(lines[i]);
+          i++;
+        }
+        const text = cleanCueText(buf.join(' '));
+        if (text && Number.isFinite(startMs)) {
+          cues.push({
+            startMs,
+            endMs: Number.isFinite(endMs) ? endMs : startMs + 2500,
+            text
+          });
+        }
+      } else {
+        i++;
+      }
+    }
+    return normalizeCues(cues);
+  }
+
+  function parseXmlTimedText(rawText) {
+    const cues = [];
+    // Regex-based extraction avoids DOMParser / TrustedHTML constraints completely
+    const textTagRe = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+    let match;
+    while ((match = textTagRe.exec(rawText)) !== null) {
+      const attrs = match[1] || '';
+      const body = match[2] || '';
+      const startMatch = attrs.match(/\bstart=["']([^"']+)["']/i);
+      const durMatch = attrs.match(/\bdur=["']([^"']+)["']/i);
+      const startSec = startMatch ? Number(startMatch[1]) : NaN;
+      const durSec = durMatch ? Number(durMatch[1]) : 2.5;
+      const text = cleanCueText(body);
+      if (text && Number.isFinite(startSec)) {
+        cues.push({
+          startMs: startSec * 1000,
+          endMs: (startSec + (Number.isFinite(durSec) && durSec > 0 ? durSec : 2.5)) * 1000,
+          text
+        });
+      }
+    }
+    if (cues.length > 0) return normalizeCues(cues);
+
+    // SRV3 <p t="1230" d="2500">
+    const pTagRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+    while ((match = pTagRe.exec(rawText)) !== null) {
+      const attrs = match[1] || '';
+      const body = match[2] || '';
+      const tMatch = attrs.match(/\bt=["'](\d+)["']/i);
+      const dMatch = attrs.match(/\bd=["'](\d+)["']/i);
+      const startMs = tMatch ? Number(tMatch[1]) : NaN;
+      const durMs = dMatch ? Number(dMatch[1]) : 2500;
+      const text = cleanCueText(body);
+      if (text && Number.isFinite(startMs)) {
+        cues.push({
+          startMs,
+          endMs: startMs + (Number.isFinite(durMs) && durMs > 0 ? durMs : 2500),
+          text
+        });
+      }
+    }
+    return normalizeCues(cues);
+  }
+
+  function parseTimedTextPayload(rawText) {
+    if (!rawText || typeof rawText !== 'string') return [];
+    const trimmed = rawText.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return parseJson3(trimmed);
+      } catch (_e) {
+        return [];
+      }
+    }
+    if (trimmed.startsWith('WEBVTT')) {
+      return parseVtt(trimmed);
+    }
+    if (trimmed.startsWith('<')) {
+      return parseXmlTimedText(trimmed);
+    }
+    return [];
+  }
+
+  function normalizeTrack(track) {
+    if (!track) return null;
+    const languageCode = track.languageCode || track.language_code || '';
+    const vssId = track.vssId || track.vss_id || '';
+    const kind = track.kind || '';
+    const isAuto = kind === 'asr' || vssId.startsWith('a.');
+    let name = '';
+    if (typeof track.name === 'string') {
+      name = track.name;
+    } else if (track.name?.simpleText) {
+      name = track.name.simpleText;
+    } else if (Array.isArray(track.name?.runs)) {
+      name = track.name.runs.map((r) => r.text || '').join('');
+    } else if (track.displayName) {
+      name = track.displayName;
+    }
+    if (!name) {
+      name = languageCode + (isAuto ? ' (auto)' : '');
+    }
+    return {
+      languageCode,
+      vssId,
+      kind,
+      isAuto,
+      name,
+      baseUrl: track.baseUrl || ''
+    };
+  }
+
+  function isEnglishTrack(track) {
+    const lang = (track?.languageCode || '').toLowerCase();
+    return lang === 'en' || lang.startsWith('en-');
+  }
+
+  function scoreEnglishTrack(track) {
+    if (!track || !isEnglishTrack(track)) return -1;
+    const lang = track.languageCode.toLowerCase();
+    let score = 0;
+    if (!track.isAuto) score += 100;
+    if (lang === 'en') score += 40;
+    else if (lang === 'en-us') score += 30;
+    else if (lang === 'en-gb') score += 25;
+    else score += 10;
+    return score;
+  }
+
+  function pickBestEnglishTrack(tracks, preferredVssId) {
+    if (!Array.isArray(tracks) || tracks.length === 0) return null;
+    if (preferredVssId) {
+      const exact =
+        tracks.find((t) => t.vssId && t.vssId === preferredVssId) ||
+        tracks.find((t) => t.languageCode === preferredVssId);
+      if (exact) return exact;
+    }
+    const englishTracks = tracks
+      .filter(isEnglishTrack)
+      .sort((a, b) => scoreEnglishTrack(b) - scoreEnglishTrack(a));
+    return englishTracks[0] || null;
+  }
+
+  function makeCueKey(videoId, lang, kind) {
+    return `${videoId}::${(lang || '').toLowerCase()}::${kind || ''}`;
+  }
+
+  function handleTimedTextResponse(urlString, rawText) {
+    if (!urlString || !rawText) return;
+    let urlObj;
+    try {
+      urlObj = new URL(urlString, location.origin);
+    } catch (_e) {
+      return;
+    }
+    const params = urlObj.searchParams;
+    const videoId = params.get('v') || getCurrentVideoIdFromUrl();
+    const lang = params.get('lang') || '';
+    const tlang = params.get('tlang') || '';
+    const kind = params.get('kind') || '';
+
+    // Ignore auto-translated tracks when capturing source English subtitles
+    if (!videoId || tlang) return;
+
+    const cues = parseTimedTextPayload(rawText);
+    if (cues.length === 0) return;
+
+    const key = makeCueKey(videoId, lang, kind);
+    const payload = {
+      videoId,
+      lang,
+      kind,
+      isAuto: kind === 'asr',
+      cues
+    };
+    state.cuesByKey[key] = payload;
+
+    if (lang.toLowerCase().startsWith('en')) {
+      state.cuesByKey[`${videoId}::LATEST_EN`] = payload;
+    }
+
+    postToContent('YTLR_SUBTITLES_LOADED', payload);
+  }
+
+  function handlePlayerApiData(data) {
+    if (!data || typeof data !== 'object') return;
+    const videoId = data?.videoDetails?.videoId;
+    const rawTracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (!videoId || !Array.isArray(rawTracks)) return;
+    const tracks = rawTracks.map(normalizeTrack).filter(Boolean);
+    state.tracksByVideo[videoId] = tracks;
+    postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+  }
+
+  function getCurrentVideoIdFromUrl() {
+    try {
+      return new URLSearchParams(location.search).get('v') || '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function readTracksFromDomPlayer(videoId) {
+    const found = [];
+    const player = document.getElementById('movie_player');
+
+    if (player) {
+      try {
+        const playerVideoId = player.getVideoData?.()?.video_id;
+        if (!playerVideoId || playerVideoId === videoId) {
+          const pr = player.getPlayerResponse?.();
+          const prTracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+          if (Array.isArray(prTracks) && prTracks.length > 0) {
+            found.push(...prTracks.map(normalizeTrack).filter(Boolean));
+          }
+        }
+      } catch (_e) {}
+
+      if (found.length === 0) {
+        try {
+          const playerVideoId = player.getVideoData?.()?.video_id;
+          if (!playerVideoId || playerVideoId === videoId) {
+            player.loadModule?.('captions');
+            const tracklist = player.getOption?.('captions', 'tracklist');
+            if (Array.isArray(tracklist) && tracklist.length > 0) {
+              found.push(...tracklist.map(normalizeTrack).filter(Boolean));
+            }
+          }
+        } catch (_e) {}
+      }
+    }
+
+    if (found.length === 0 && window.ytInitialPlayerResponse) {
+      try {
+        const initId = window.ytInitialPlayerResponse?.videoDetails?.videoId;
+        const initTracks =
+          window.ytInitialPlayerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (initId === videoId && Array.isArray(initTracks) && initTracks.length > 0) {
+          found.push(...initTracks.map(normalizeTrack).filter(Boolean));
+        }
+      } catch (_e) {}
+    }
+
+    // Deduplicate by vssId or languageCode+kind
+    const unique = [];
+    const seen = new Set();
+    for (const t of found) {
+      const id = t.vssId || `${t.languageCode}::${t.kind}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(t);
+      }
+    }
+    return unique;
+  }
+
+  function resolveTracks(videoId) {
+    if (Array.isArray(state.tracksByVideo[videoId]) && state.tracksByVideo[videoId].length > 0) {
+      return state.tracksByVideo[videoId];
+    }
+    const domTracks = readTracksFromDomPlayer(videoId);
+    if (domTracks.length > 0) {
+      state.tracksByVideo[videoId] = domTracks;
+      return domTracks;
+    }
+    return [];
+  }
+
+  async function fetchTrackDirectly(videoId, track) {
+    if (!track || !track.baseUrl) return null;
+    try {
+      const url = new URL(track.baseUrl, location.origin);
+      url.searchParams.set('fmt', 'json3');
+      const res = await origFetch.call(window, url.toString(), { credentials: 'include' });
+      if (!res.ok) return null;
+      const text = await res.text();
+      if (!text) return null;
+      const cues = parseTimedTextPayload(text);
+      if (cues.length === 0) return null;
+      return {
+        videoId,
+        lang: track.languageCode,
+        kind: track.kind,
+        vssId: track.vssId,
+        isAuto: track.isAuto,
+        cues
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function triggerPlayerCaptions(track) {
+    const player = document.getElementById('movie_player');
+    if (!player || !track) return false;
+    try {
+      player.loadModule?.('captions');
+      const trackArg = {
+        languageCode: track.languageCode
+      };
+      if (track.vssId) trackArg.vssId = track.vssId;
+      player.setOption?.('captions', 'track', trackArg);
+
+      // If CC button is still off and YouTube didn't activate captions, toggle it cleanly
+      setTimeout(() => {
+        try {
+          const current = player.getOption?.('captions', 'track');
+          const ccBtn = document.querySelector('.ytp-subtitles-button');
+          if (
+            ccBtn &&
+            ccBtn.getAttribute('aria-pressed') === 'false' &&
+            (!current || !current.languageCode)
+          ) {
+            ccBtn.click();
+            setTimeout(() => {
+              try {
+                player.setOption?.('captions', 'track', trackArg);
+              } catch (_e) {}
+            }, 250);
+          }
+        } catch (_e) {}
+      }, 350);
+
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function requestSubtitles(videoId, preferredVssId) {
+    if (!videoId) return;
+
+    const tracks = resolveTracks(videoId);
+    if (tracks.length > 0) {
+      postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+    }
+
+    const bestTrack = pickBestEnglishTrack(tracks, preferredVssId);
+    if (!bestTrack) {
+      // Check if an English cue set was already intercepted for this video
+      const cachedLatest = state.cuesByKey[`${videoId}::LATEST_EN`];
+      if (cachedLatest) {
+        postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
+      } else {
+        postToContent('YTLR_NO_ENGLISH_TRACK', {
+          videoId,
+          trackCount: tracks.length
+        });
+      }
+      return;
+    }
+
+    const key = makeCueKey(videoId, bestTrack.languageCode, bestTrack.kind);
+    if (state.cuesByKey[key]) {
+      postToContent('YTLR_SUBTITLES_LOADED', state.cuesByKey[key]);
+      return;
+    }
+
+    if (state.inFlightByKey[key]) return;
+    state.inFlightByKey[key] = true;
+
+    try {
+      const directResult = await fetchTrackDirectly(videoId, bestTrack);
+      if (directResult && directResult.cues.length > 0) {
+        state.cuesByKey[key] = directResult;
+        state.cuesByKey[`${videoId}::LATEST_EN`] = directResult;
+        postToContent('YTLR_SUBTITLES_LOADED', directResult);
+        return;
+      }
+
+      // Fallback: ask YouTube's player itself to load the track (supplies POT token)
+      triggerPlayerCaptions(bestTrack);
+    } finally {
+      delete state.inFlightByKey[key];
+    }
+  }
+
+  // Patch fetch
+  window.fetch = async function (input, init) {
+    let url = '';
+    try {
+      url = typeof input === 'string' ? input : input?.url || '';
+    } catch (_e) {}
+
+    const response = await origFetch.apply(this, arguments);
+
+    try {
+      if (url.includes('/api/timedtext')) {
+        response
+          .clone()
+          .text()
+          .then((text) => handleTimedTextResponse(url, text))
+          .catch(() => {});
+      } else if (url.includes('/youtubei/v1/player')) {
+        response
+          .clone()
+          .json()
+          .then((json) => handlePlayerApiData(json))
+          .catch(() => {});
+      }
+    } catch (_e) {}
+
+    return response;
+  };
+
+  // Patch XMLHttpRequest
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this._ytlrUrl = typeof url === 'string' ? url : String(url || '');
+    return origXhrOpen.apply(this, arguments);
+  };
+
+  XMLHttpRequest.prototype.send = function () {
+    const url = this._ytlrUrl || '';
+    if (url.includes('/api/timedtext') || url.includes('/youtubei/v1/player')) {
+      this.addEventListener('load', function () {
+        try {
+          let rawText = '';
+          if (this.responseType === '' || this.responseType === 'text') {
+            rawText = this.responseText;
+          } else if (this.responseType === 'json' && this.response) {
+            if (url.includes('/youtubei/v1/player')) {
+              handlePlayerApiData(this.response);
+              return;
+            }
+            rawText = JSON.stringify(this.response);
+          } else if (this.responseType === 'arraybuffer' && this.response) {
+            rawText = new TextDecoder().decode(this.response);
+          }
+
+          if (url.includes('/api/timedtext')) {
+            handleTimedTextResponse(url, rawText);
+          } else if (url.includes('/youtubei/v1/player') && rawText) {
+            handlePlayerApiData(JSON.parse(rawText));
+          }
+        } catch (_e) {}
+      });
+    }
+    return origXhrSend.apply(this, arguments);
+  };
+
+  // Listen for requests from isolated content script
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || !event.data || event.data.source !== CONTENT_SOURCE) return;
+    const { type, payload } = event.data;
+    if (type === 'BRIDGE_READY') {
+      const videoId = payload?.videoId || getCurrentVideoIdFromUrl();
+      if (videoId) {
+        const tracks = resolveTracks(videoId);
+        if (tracks.length > 0) {
+          postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+        }
+        const cachedLatest = state.cuesByKey[`${videoId}::LATEST_EN`];
+        if (cachedLatest) {
+          postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
+        } else {
+          requestSubtitles(videoId, payload?.preferredVssId);
+        }
+      }
+    } else if (type === 'REQUEST_SUBTITLES') {
+      requestSubtitles(payload?.videoId || getCurrentVideoIdFromUrl(), payload?.preferredVssId);
+    }
+  });
+})();

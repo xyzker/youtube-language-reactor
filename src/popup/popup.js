@@ -1,0 +1,246 @@
+(function () {
+  'use strict';
+
+  const { loadSettings, saveSettings } = globalThis.YTLR_SETTINGS;
+
+  let settings = null;
+  let vocabList = [];
+
+  const CHECKBOX_KEYS = [
+    'enabled',
+    'autoPronounceOnHover',
+    'autoPauseOnHover',
+    'showLineTranslation',
+    'showSidebar',
+    'keyboardShortcuts'
+  ];
+
+  const SELECT_KEYS = ['triggerMode', 'accent', 'audioEngine'];
+
+  function sendMessage(msg) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(msg, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(res);
+      });
+    });
+  }
+
+  function speakFallback(word) {
+    if (!word || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    setTimeout(() => {
+      const u = new SpeechSynthesisUtterance(word);
+      u.lang = settings?.accent === 'uk' ? 'en-GB' : 'en-US';
+      u.rate = Number(settings?.speechRate) || 1.0;
+      window.speechSynthesis.speak(u);
+    }, 20);
+  }
+
+  async function pronounce(word) {
+    if (settings?.audioEngine === 'tts') {
+      speakFallback(word);
+      return;
+    }
+    const res = await sendMessage({
+      type: 'PLAY_WORD_AUDIO',
+      word,
+      accent: settings?.accent || 'us',
+      rate: settings?.speechRate || 1.0
+    });
+    if (!res?.ok) {
+      speakFallback(word);
+    }
+  }
+
+  function bindSettingsUI() {
+    for (const key of CHECKBOX_KEYS) {
+      const el = document.getElementById(`opt-${key}`);
+      if (!el) continue;
+      el.checked = Boolean(settings[key]);
+      el.addEventListener('change', async () => {
+        settings = await saveSettings({ [key]: el.checked });
+      });
+    }
+
+    for (const key of SELECT_KEYS) {
+      const el = document.getElementById(`opt-${key}`);
+      if (!el) continue;
+      el.value = settings[key];
+      el.addEventListener('change', async () => {
+        settings = await saveSettings({ [key]: el.value });
+      });
+    }
+
+    const rateEl = document.getElementById('opt-speechRate');
+    const rateVal = document.getElementById('val-speechRate');
+    if (rateEl && rateVal) {
+      rateEl.value = String(settings.speechRate || 1.0);
+      rateVal.textContent = `${Number(rateEl.value).toFixed(1)}x`;
+      rateEl.addEventListener('input', () => {
+        rateVal.textContent = `${Number(rateEl.value).toFixed(1)}x`;
+      });
+      rateEl.addEventListener('change', async () => {
+        settings = await saveSettings({ speechRate: Number(rateEl.value) });
+      });
+    }
+
+    const fontEl = document.getElementById('opt-fontSize');
+    const fontVal = document.getElementById('val-fontSize');
+    if (fontEl && fontVal) {
+      fontEl.value = String(settings.fontSize || 24);
+      fontVal.textContent = `${fontEl.value}px`;
+      fontEl.addEventListener('input', () => {
+        fontVal.textContent = `${fontEl.value}px`;
+      });
+      fontEl.addEventListener('change', async () => {
+        settings = await saveSettings({ fontSize: Number(fontEl.value) });
+      });
+    }
+  }
+
+  function renderVocabList() {
+    const listEl = document.getElementById('vocab-list');
+    const countEl = document.getElementById('vocab-count');
+    const query = (document.getElementById('vocab-search')?.value || '').trim().toLowerCase();
+
+    if (countEl) countEl.textContent = String(vocabList.length);
+    if (!listEl) return;
+
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+
+    const filtered = vocabList.filter((item) => {
+      if (!query) return true;
+      return (
+        item.word?.toLowerCase().includes(query) ||
+        item.chineseSummary?.toLowerCase().includes(query) ||
+        item.context?.toLowerCase().includes(query)
+      );
+    });
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'vocab-empty';
+      empty.textContent =
+        vocabList.length === 0
+          ? '还没有收藏生词。\n在 YouTube 字幕中点击或悬停单词，点击右上角 ☆ 即可收藏！'
+          : '没有找到匹配的生词。';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const item of filtered) {
+      const card = document.createElement('div');
+      card.className = 'vocab-item';
+
+      const top = document.createElement('div');
+      top.className = 'vocab-item-top';
+
+      const wordWrap = document.createElement('div');
+      wordWrap.className = 'vocab-word-wrap';
+
+      const wordEl = document.createElement('span');
+      wordEl.className = 'vocab-word';
+      wordEl.textContent = item.word;
+      wordWrap.appendChild(wordEl);
+
+      if (item.phonetic) {
+        const ipa = document.createElement('span');
+        ipa.className = 'vocab-ipa';
+        ipa.textContent = item.phonetic;
+        wordWrap.appendChild(ipa);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'vocab-actions';
+
+      const speakBtn = document.createElement('button');
+      speakBtn.type = 'button';
+      speakBtn.className = 'vocab-icon-btn';
+      speakBtn.textContent = '🔊';
+      speakBtn.title = '朗读发音';
+      speakBtn.addEventListener('click', () => pronounce(item.word));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'vocab-icon-btn';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', async () => {
+        const res = await sendMessage({ type: 'REMOVE_VOCAB', word: item.word });
+        if (Array.isArray(res?.list)) {
+          vocabList = res.list;
+          renderVocabList();
+        }
+      });
+
+      actions.appendChild(speakBtn);
+      actions.appendChild(delBtn);
+      top.appendChild(wordWrap);
+      top.appendChild(actions);
+      card.appendChild(top);
+
+      if (item.chineseSummary) {
+        const cn = document.createElement('div');
+        cn.className = 'vocab-cn';
+        cn.textContent = item.chineseSummary;
+        card.appendChild(cn);
+      }
+
+      if (item.context) {
+        const ctx = document.createElement('div');
+        ctx.className = 'vocab-ctx';
+        ctx.textContent = item.context;
+        card.appendChild(ctx);
+      }
+
+      listEl.appendChild(card);
+    }
+  }
+
+  function exportVocabCsv() {
+    if (!vocabList.length) return;
+    const escapeCsv = (val) => `"${String(val || '').replace(/"/g, '""')}"`;
+    const rows = [['Word', 'Phonetic', 'Chinese', 'Context']];
+    for (const item of vocabList) {
+      rows.push([item.word, item.phonetic, item.chineseSummary, item.context]);
+    }
+    const csv = '\uFEFF' + rows.map((r) => r.map(escapeCsv).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `youtube-vocab-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function setupTabs() {
+    const btns = document.querySelectorAll('.tab-btn');
+    const panels = document.querySelectorAll('.tab-panel');
+    btns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        btns.forEach((b) => b.classList.toggle('active', b === btn));
+        panels.forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
+      });
+    });
+  }
+
+  async function init() {
+    setupTabs();
+    settings = await loadSettings();
+    bindSettingsUI();
+
+    const vocabRes = await sendMessage({ type: 'GET_VOCAB' });
+    vocabList = Array.isArray(vocabRes?.list) ? vocabRes.list : [];
+    renderVocabList();
+
+    document.getElementById('vocab-search')?.addEventListener('input', renderVocabList);
+    document.getElementById('vocab-export')?.addEventListener('click', exportVocabCsv);
+  }
+
+  init();
+})();
