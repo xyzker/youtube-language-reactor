@@ -9,19 +9,20 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - Works seamlessly across YouTube SPA navigation (`yt-navigate-finish`).
 - **Hover / Click Word Dictionary & Pronunciation**:
   - **Hover** (~135ms intent) or **Click** any word in the video subtitle overlay or transcript sidebar.
-  - Displays **US/UK IPA pronunciation**, **Chinese explanation (词性与中文释义)**, contraction/lemma hints, and English definitions.
+  - Displays **US/UK IPA pronunciation**, **complete Chinese explanations (词性与完整中文释义)**, contraction/lemma hints, and **bilingual example sentences (双语例句)**.
   - **Pronounces the word** using real recorded dictionary audio via an MV3 Offscreen player (with `window.speechSynthesis` TTS automatic fallback).
   - **Auto-pause**: Optionally pauses the video while inspecting a word on hover and resumes when you move away; clicking pins the card open.
 - **Side Transcript Panel**:
   - Time-synced scrollable English transcript next to the video.
   - Click any timestamp to jump there, search keywords, switch English subtitle tracks, or toggle bilingual Chinese line translation.
 - **Vocabulary Book & Export**:
-  - Bookmark words (`☆ / ★`) right from the popup card and export saved words as CSV (with UTF-8 BOM for Excel/Anki).
+  - Bookmark words (`☆ / ★` or press `R` while viewing a definition) right from the popup card and export saved words as CSV (with UTF-8 BOM for Excel/Anki).
 - **Shortcuts**:
   - `A`: Previous subtitle cue
   - `S`: Repeat current subtitle cue
   - `D`: Next subtitle cue
-  - `Esc`: Close pinned dictionary card
+  - `R`: Add/remove word in vocabulary book (when dictionary card is open)
+  - `Esc`: Close dictionary card
 
 ## Installation (Chrome Developer Mode)
 

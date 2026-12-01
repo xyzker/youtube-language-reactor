@@ -25,6 +25,7 @@
     <nav class="tabs">
       <button type="button" class="tab-btn active" data-tab="settings">设置</button>
       <button type="button" class="tab-btn" data-tab="vocab">生词本 <span id="vocab-count" class="badge">0</span></button>
+      <button type="button" class="tab-btn" data-tab="shortcuts">按键说明</button>
     </nav>
 
     <main class="content">
@@ -160,6 +161,78 @@
           <button type="button" id="vocab-export" class="btn-secondary">导出 CSV</button>
         </div>
         <div id="vocab-list" class="vocab-list"></div>
+      </section>
+
+      <section id="tab-shortcuts" class="tab-panel">
+        <div class="shortcut-section-title">键盘快捷键</div>
+        <div class="group">
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">加入 / 移出生词本</div>
+              <div class="desc">打开单词释义卡片时生效</div>
+            </div>
+            <kbd class="kbd">R</kbd>
+          </div>
+
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">关闭释义卡片</div>
+              <div class="desc">关闭当前查词卡片（因查词暂停时自动恢复）</div>
+            </div>
+            <kbd class="kbd">Esc</kbd>
+          </div>
+
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">上一句字幕</div>
+              <div class="desc">跳转到上一条英文字幕（需开启快捷切句）</div>
+            </div>
+            <kbd class="kbd">A</kbd>
+          </div>
+
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">重播当前句</div>
+              <div class="desc">从头重播当前英文字幕（需开启快捷切句）</div>
+            </div>
+            <kbd class="kbd">S</kbd>
+          </div>
+
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">下一句字幕</div>
+              <div class="desc">跳转到下一条英文字幕（需开启快捷切句）</div>
+            </div>
+            <kbd class="kbd">D</kbd>
+          </div>
+        </div>
+
+        <div class="shortcut-section-title">鼠标与字幕操作</div>
+        <div class="group">
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">悬停 / 点击单词</div>
+              <div class="desc">显示音标、中文释义与例句；点击可固定卡片</div>
+            </div>
+            <span class="shortcut-tag">查词</span>
+          </div>
+
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">按住字幕拖动</div>
+              <div class="desc">调整字幕位置；双击「⋮⋮ 拖动」或点「复位」恢复默认</div>
+            </div>
+            <span class="shortcut-tag">位置</span>
+          </div>
+
+          <div class="row shortcut-row">
+            <div class="label-col">
+              <div class="label">点击时间轴时间</div>
+              <div class="desc">在右侧字幕栏快速跳转到对应句子播放</div>
+            </div>
+            <span class="shortcut-tag">跳转</span>
+          </div>
+        </div>
       </section>
     </main>
   </div>

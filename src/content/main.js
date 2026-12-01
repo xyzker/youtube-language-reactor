@@ -8,6 +8,7 @@
   const CONTENT_SOURCE = 'YTLR_CONTENT';
   const OVERLAY_MARGIN = 12;
   const DRAG_THRESHOLD_PX = 5;
+  const MAX_TOOLTIP_EXAMPLES = 2;
 
   const state = {
     settings: null,
@@ -33,6 +34,7 @@
       pinned: false,
       pausedByHover: false,
       pausedByClick: false,
+      savedWhileLoading: false,
       word: '',
       displayWord: '',
       context: '',
@@ -208,9 +210,9 @@
     } catch (_err) {}
   }
 
-  async function pronounceWord(word, audioUrlHint) {
+  async function pronounceWord(word, audioUrlHint, buttonEl) {
     if (!word) return;
-    const speakBtn = tooltipEl?.querySelector('.ytlr-tt-speak-btn');
+    const speakBtn = buttonEl || tooltipEl?.querySelector('.ytlr-tt-speak-btn');
     if (speakBtn) {
       speakBtn.classList.add('ytlr-speaking');
       setTimeout(() => speakBtn.classList.remove('ytlr-speaking'), 700);
@@ -252,7 +254,7 @@
           scheduleHideTooltip(220);
         }
       });
-      ['click', 'mousedown', 'mouseup', 'dblclick'].forEach((evtName) => {
+      ['click', 'mousedown', 'mouseup', 'dblclick', 'wheel'].forEach((evtName) => {
         tooltipEl.addEventListener(evtName, (e) => e.stopPropagation());
       });
     }
@@ -267,6 +269,28 @@
   function clearChildren(el) {
     while (el.firstChild) {
       el.removeChild(el.firstChild);
+    }
+  }
+
+  function appendHighlightedSentence(container, enRich, fallbackEn) {
+    const rich = String(enRich || '');
+    if (!rich || !rich.includes('<b>')) {
+      container.textContent = fallbackEn || rich;
+      return;
+    }
+
+    const parts = rich.split(/(<b>.*?<\/b>)/gi);
+    for (const part of parts) {
+      if (!part) continue;
+      const match = part.match(/^<b>(.*?)<\/b>$/i);
+      if (match) {
+        const strong = document.createElement('strong');
+        strong.className = 'ytlr-tt-ex-hl';
+        strong.textContent = match[1];
+        container.appendChild(strong);
+      } else {
+        container.appendChild(document.createTextNode(part.replace(/<\/?b>/gi, '')));
+      }
     }
   }
 
@@ -301,7 +325,7 @@
     saveBtn.className = 'ytlr-tt-icon-btn';
     const isSaved = state.savedWords.has(state.tooltip.word.toLowerCase());
     if (isSaved) saveBtn.classList.add('ytlr-saved');
-    saveBtn.title = isSaved ? '从生词本移除' : '加入生词本';
+    saveBtn.title = isSaved ? '从生词本移除 (R)' : '加入生词本 (R)';
     saveBtn.textContent = isSaved ? '★' : '☆';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -349,7 +373,7 @@
     speakBtn.appendChild(ipaSpan);
     speakBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      pronounceWord(state.tooltip.word, entry?.audioUrl);
+      pronounceWord(state.tooltip.word, entry?.audioUrl, speakBtn);
     });
     phoneticRow.appendChild(speakBtn);
 
@@ -371,17 +395,20 @@
     if (loading && !entry) {
       const loadingEl = document.createElement('div');
       loadingEl.className = 'ytlr-tt-loading';
-      loadingEl.textContent = '正在查询中文释义与音标...';
+      loadingEl.textContent = '正在查询完整中文释义、音标与例句...';
       el.appendChild(loadingEl);
       return;
     }
 
-    // Chinese Explanations
+    // Scrollable body containing complete Chinese definitions & bilingual examples
+    const body = document.createElement('div');
+    body.className = 'ytlr-tt-body';
+
     const cnList = document.createElement('div');
     cnList.className = 'ytlr-tt-cn-list';
 
     if (Array.isArray(entry?.chineseMeanings) && entry.chineseMeanings.length > 0) {
-      for (const item of entry.chineseMeanings.slice(0, 5)) {
+      for (const item of entry.chineseMeanings) {
         const row = document.createElement('div');
         row.className = 'ytlr-tt-cn-item';
 
@@ -404,57 +431,107 @@
       row.textContent = entry?.chineseSummary || '未找到中文释义';
       cnList.appendChild(row);
     }
-    el.appendChild(cnList);
+    body.appendChild(cnList);
 
     if (entry?.contractionNote) {
       const note = document.createElement('div');
       note.className = 'ytlr-tt-contraction';
       note.textContent = `完整形式: ${entry.contractionNote}`;
-      el.appendChild(note);
+      body.appendChild(note);
     }
 
-    // Compact English definition / example
-    if (Array.isArray(entry?.englishDefinitions) && entry.englishDefinitions.length > 0) {
-      const enSec = document.createElement('div');
-      enSec.className = 'ytlr-tt-en-section';
-      const firstDef = entry.englishDefinitions[0];
-      const defEl = document.createElement('div');
-      defEl.className = 'ytlr-tt-en-def';
-      defEl.textContent = `${firstDef.pos ? `(${firstDef.pos}) ` : ''}${firstDef.definition}`;
-      enSec.appendChild(defEl);
+    // Example sentences
+    const displayExamples = Array.isArray(entry?.examples)
+      ? entry.examples.filter((ex) => ex?.en).slice(0, MAX_TOOLTIP_EXAMPLES)
+      : [];
+    if (displayExamples.length > 0) {
+      const exSec = document.createElement('div');
+      exSec.className = 'ytlr-tt-ex-section';
 
-      if (firstDef.example) {
-        const exEl = document.createElement('div');
-        exEl.className = 'ytlr-tt-en-example';
-        exEl.textContent = `"${firstDef.example}"`;
-        enSec.appendChild(exEl);
+      const exTitle = document.createElement('div');
+      exTitle.className = 'ytlr-tt-section-title';
+      exTitle.textContent = '例句';
+      exSec.appendChild(exTitle);
+
+      for (const ex of displayExamples) {
+        const exItem = document.createElement('div');
+        exItem.className = 'ytlr-tt-ex-item';
+
+        const enRow = document.createElement('div');
+        enRow.className = 'ytlr-tt-ex-en-row';
+
+        const exSpeakBtn = document.createElement('button');
+        exSpeakBtn.type = 'button';
+        exSpeakBtn.className = 'ytlr-tt-ex-speak';
+        exSpeakBtn.title = '朗读例句';
+        exSpeakBtn.textContent = '🔊';
+        exSpeakBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          pronounceWord(ex.en, '', exSpeakBtn);
+        });
+        enRow.appendChild(exSpeakBtn);
+
+        const enEl = document.createElement('div');
+        enEl.className = 'ytlr-tt-ex-en';
+        appendHighlightedSentence(enEl, ex.enRich, ex.en);
+        enRow.appendChild(enEl);
+
+        exItem.appendChild(enRow);
+
+        if (ex.cn) {
+          const cnEl = document.createElement('div');
+          cnEl.className = 'ytlr-tt-ex-cn';
+          cnEl.textContent = ex.cn;
+          exItem.appendChild(cnEl);
+        }
+
+        exSec.appendChild(exItem);
       }
-      el.appendChild(enSec);
+
+      body.appendChild(exSec);
     }
+
+    el.appendChild(body);
 
     const footer = document.createElement('div');
     footer.className = 'ytlr-tt-footer';
     const hint = document.createElement('span');
-    hint.textContent = state.tooltip.pinned ? '已固定 · 点击空白处或 × 关闭' : '点击单词可固定卡片';
+    hint.textContent = state.tooltip.pinned ? '已固定 · Esc 或点击空白关闭' : '点击单词可固定卡片';
+    const shortcutHint = document.createElement('span');
+    shortcutHint.textContent = isSaved ? '已收藏 · 按 R 移出' : '按 R 加入生词本';
     footer.appendChild(hint);
+    footer.appendChild(shortcutHint);
     el.appendChild(footer);
   }
 
   function positionTooltip(anchorEl) {
     if (!tooltipEl || !anchorEl || !anchorEl.isConnected) return;
     const rect = anchorEl.getBoundingClientRect();
-    const ttRect = tooltipEl.getBoundingClientRect();
     const margin = 12;
+    const gap = 10;
+
+    tooltipEl.style.maxHeight = '';
+    let ttRect = tooltipEl.getBoundingClientRect();
 
     let left = rect.left + rect.width / 2 - ttRect.width / 2;
     left = Math.max(margin, Math.min(left, window.innerWidth - ttRect.width - margin));
 
-    let top = rect.top - ttRect.height - 10;
-    if (top < margin) {
-      top = rect.bottom + 10;
-    }
-    if (top + ttRect.height > window.innerHeight - margin) {
-      top = Math.max(margin, window.innerHeight - ttRect.height - margin);
+    const spaceAbove = Math.max(0, rect.top - margin - gap);
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - margin - gap);
+
+    let top;
+    if (ttRect.height <= spaceAbove) {
+      top = rect.top - ttRect.height - gap;
+    } else if (ttRect.height <= spaceBelow) {
+      top = rect.bottom + gap;
+    } else {
+      const placeAbove = spaceAbove >= spaceBelow;
+      const avail = Math.max(180, placeAbove ? spaceAbove : spaceBelow);
+      tooltipEl.style.maxHeight = `${Math.floor(avail)}px`;
+      ttRect = tooltipEl.getBoundingClientRect();
+      top = placeAbove
+        ? Math.max(margin, rect.top - ttRect.height - gap)
+        : Math.min(window.innerHeight - ttRect.height - margin, rect.bottom + gap);
     }
 
     tooltipEl.style.left = `${Math.round(left)}px`;
@@ -499,6 +576,7 @@
 
     state.tooltip.visible = true;
     state.tooltip.pinned = pinned;
+    state.tooltip.savedWhileLoading = false;
     state.tooltip.word = word;
     state.tooltip.displayWord = wordEl.dataset.display || word;
     state.tooltip.context = wordEl.dataset.context || '';
@@ -538,12 +616,26 @@
       word,
       phonetic: '',
       chineseMeanings: [{ pos: '', meanings: ['未查询到释义'] }],
-      chineseSummary: '未查询到释义'
+      chineseSummary: '未查询到释义',
+      examples: []
     };
 
     if (res?.ok && res?.entry) {
       state.dictCache.set(cacheKey, entry);
+      const wordKey = word.toLowerCase();
+      if (state.tooltip.savedWhileLoading && state.savedWords.has(wordKey)) {
+        sendRuntimeMessage({
+          type: 'SAVE_VOCAB',
+          item: {
+            word: wordKey,
+            phonetic: entry.phonetic || '',
+            chineseSummary: entry.chineseSummary || '',
+            context: state.tooltip.context || ''
+          }
+        });
+      }
     }
+    state.tooltip.savedWhileLoading = false;
 
     state.tooltip.entry = entry;
     renderTooltipContent(false, entry);
@@ -570,6 +662,7 @@
     state.tooltip.pinned = false;
     state.tooltip.pausedByHover = false;
     state.tooltip.pausedByClick = false;
+    state.tooltip.savedWhileLoading = false;
     state.tooltip.lookupSeq += 1;
     setActiveWordHighlight(null);
 
@@ -586,11 +679,24 @@
     const word = state.tooltip.word?.toLowerCase();
     if (!word) return;
 
-    if (state.savedWords.has(word)) {
-      state.savedWords.delete(word);
-      await sendRuntimeMessage({ type: 'REMOVE_VOCAB', word });
-    } else {
+    const isLoading = !state.tooltip.entry;
+    const willSave = !state.savedWords.has(word);
+
+    if (willSave) {
       state.savedWords.add(word);
+      state.tooltip.savedWhileLoading = isLoading;
+    } else {
+      state.savedWords.delete(word);
+      state.tooltip.savedWhileLoading = false;
+    }
+
+    refreshSavedWordMarks();
+    if (state.tooltip.visible) {
+      renderTooltipContent(isLoading, state.tooltip.entry);
+      positionTooltip(state.tooltip.anchorEl);
+    }
+
+    if (willSave) {
       const entry = state.tooltip.entry;
       await sendRuntimeMessage({
         type: 'SAVE_VOCAB',
@@ -601,12 +707,8 @@
           context: state.tooltip.context || ''
         }
       });
-    }
-
-    refreshSavedWordMarks();
-    if (state.tooltip.visible) {
-      renderTooltipContent(false, state.tooltip.entry);
-      positionTooltip(state.tooltip.anchorEl);
+    } else {
+      await sendRuntimeMessage({ type: 'REMOVE_VOCAB', word });
     }
   }
 
@@ -1863,42 +1965,67 @@
     }
   });
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.tooltip.visible) {
-      hideTooltip(true);
-      return;
+  function isEditableTarget(e) {
+    const candidates = [document.activeElement, e.target];
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      if (Array.isArray(path) && path.length > 0) {
+        candidates.push(path[0]);
+      }
     }
+    return candidates.some((el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      return Boolean(el.isContentEditable);
+    });
+  }
 
-    if (!state.settings?.enabled || !state.settings?.keyboardShortcuts) return;
-    if (!state.videoId || !videoEl || state.cues.length === 0) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-
-    const tag = document.activeElement?.tagName?.toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable) {
-      return;
-    }
-
-    const key = e.key.toLowerCase();
-    if (key === 'a' || key === 's' || key === 'd') {
-      const timeMs = (videoEl.currentTime || 0) * 1000;
-      let idx = state.activeCueIndex;
-      if (idx < 0) {
-        idx = state.cues.findIndex((c) => c.startMs >= timeMs);
-        if (idx < 0) idx = state.cues.length - 1;
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape' && state.tooltip.visible) {
+        hideTooltip(true);
+        return;
       }
 
-      let targetIdx = idx;
-      if (key === 'a') targetIdx = Math.max(0, idx - 1);
-      else if (key === 'd') targetIdx = Math.min(state.cues.length - 1, idx + 1);
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isEditableTarget(e)) return;
 
-      const targetCue = state.cues[targetIdx];
-      if (targetCue) {
+      const key = e.key.toLowerCase();
+      if (key === 'r' && state.tooltip.visible && state.settings?.enabled) {
+        if (e.repeat) return;
         e.preventDefault();
         e.stopPropagation();
-        videoEl.currentTime = targetCue.startMs / 1000 + 0.01;
+        toggleSaveCurrentWord();
+        return;
       }
-    }
-  });
+
+      if (!state.settings?.enabled || !state.settings?.keyboardShortcuts) return;
+      if (!state.videoId || !videoEl || state.cues.length === 0) return;
+
+      if (key === 'a' || key === 's' || key === 'd') {
+        const timeMs = (videoEl.currentTime || 0) * 1000;
+        let idx = state.activeCueIndex;
+        if (idx < 0) {
+          idx = state.cues.findIndex((c) => c.startMs >= timeMs);
+          if (idx < 0) idx = state.cues.length - 1;
+        }
+
+        let targetIdx = idx;
+        if (key === 'a') targetIdx = Math.max(0, idx - 1);
+        else if (key === 'd') targetIdx = Math.min(state.cues.length - 1, idx + 1);
+
+        const targetCue = state.cues[targetIdx];
+        if (targetCue) {
+          e.preventDefault();
+          e.stopPropagation();
+          videoEl.currentTime = targetCue.startMs / 1000 + 0.01;
+        }
+      }
+    },
+    true
+  );
 
   // Sync settings & vocab changes live from popup
   if (chrome?.storage?.onChanged) {

@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const { FONT_PRESETS, getFontStack, loadSettings, saveSettings } = globalThis.YTLR_SETTINGS;
+  const { FONT_PRESETS, STORAGE_KEYS, getFontStack, loadSettings, saveSettings } = globalThis.YTLR_SETTINGS;
 
   let settings = null;
   let vocabList = [];
@@ -156,7 +156,7 @@
       empty.className = 'vocab-empty';
       empty.textContent =
         vocabList.length === 0
-          ? '还没有收藏生词。\n在 YouTube 字幕中点击或悬停单词，点击右上角 ☆ 即可收藏！'
+          ? '还没有收藏生词。\n在 YouTube 字幕中点击或悬停单词，点击右上角 ☆ 或按 R 即可收藏！'
           : '没有找到匹配的生词。';
       listEl.appendChild(empty);
       return;
@@ -270,6 +270,16 @@
 
     document.getElementById('vocab-search')?.addEventListener('input', renderVocabList);
     document.getElementById('vocab-export')?.addEventListener('click', exportVocabCsv);
+
+    if (chrome?.storage?.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes[STORAGE_KEYS.VOCAB]) return;
+        vocabList = Array.isArray(changes[STORAGE_KEYS.VOCAB].newValue)
+          ? changes[STORAGE_KEYS.VOCAB].newValue
+          : [];
+        renderVocabList();
+      });
+    }
   }
 
   init();
