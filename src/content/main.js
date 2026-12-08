@@ -284,24 +284,56 @@
     };
   }
 
+  function getWordSpanAtBoundary(container, root) {
+    const el = container?.nodeType === 1 ? container : container?.parentElement;
+    const wordEl = el?.closest?.('.ytlr-word');
+    if (!wordEl || !root.contains(wordEl)) return null;
+    return wordEl;
+  }
+
+  // Word snapping: if a drag starts or ends inside a word, pull that boundary
+  // out to the whole word so users never have to hit the exact letters.
+  function snapRangeToWordBoundaries(range, root) {
+    const startWord = getWordSpanAtBoundary(range.startContainer, root);
+    const endWord = getWordSpanAtBoundary(range.endContainer, root);
+    if (!startWord && !endWord) return false;
+
+    const before = range.toString();
+    try {
+      if (startWord) range.setStart(startWord, 0);
+      if (endWord) range.setEnd(endWord, endWord.childNodes.length);
+    } catch (_err) {
+      return false;
+    }
+    return range.toString() !== before;
+  }
+
   function getPhraseSelectionInfo() {
     if (!state.settings?.enabled) return null;
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
 
     const range = sel.getRangeAt(0);
-    const text = normalizeSelectedPhrase(range.toString());
-    if (!text || text.length > MAX_PHRASE_CHARS) return null;
-
-    const wordCount = countPhraseWords(text);
-    if (wordCount < 2) return null;
-
     const startNode = range.startContainer;
     const endNode = range.endContainer;
     const startEl = startNode?.nodeType === 1 ? startNode : startNode?.parentElement;
     const endEl = endNode?.nodeType === 1 ? endNode : endNode?.parentElement;
     const root = startEl?.closest?.('.ytlr-sub-en, .ytlr-cue-en');
     if (!root || !endEl || !root.contains(endEl)) return null;
+
+    // Partial-letter selections become whole-word selections (highlight included).
+    if (snapRangeToWordBoundaries(range, root)) {
+      try {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (_err) {}
+    }
+
+    const text = normalizeSelectedPhrase(range.toString());
+    if (!text || text.length > MAX_PHRASE_CHARS) return null;
+
+    const wordCount = countPhraseWords(text);
+    if (wordCount < 2) return null;
 
     const rect = range.getBoundingClientRect();
     if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
@@ -315,24 +347,76 @@
     };
   }
 
+  function getPhraseAnchorRect() {
+    const anchorEl = state.tooltip.anchorEl;
+    if (!anchorEl) return null;
+    try {
+      const rect = anchorEl.getBoundingClientRect?.();
+      if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+    } catch (_err) {}
+    return null;
+  }
+
+  // Keeps a phrase card alive only while the pointer is still on the selected
+  // text (or on the card itself), not on any other subtitle word.
+  function isPointerInsidePhraseCard(clientX, clientY, padding = 6) {
+    const rect = getPhraseAnchorRect();
+    if (!rect) return false;
+    if (
+      clientX >= rect.left - padding &&
+      clientX <= rect.right + padding &&
+      clientY >= rect.top - padding &&
+      clientY <= rect.bottom + padding
+    ) {
+      return true;
+    }
+    if (tooltipEl && !tooltipEl.classList.contains('ytlr-hidden')) {
+      const ttRect = tooltipEl.getBoundingClientRect();
+      if (
+        clientX >= ttRect.left - padding &&
+        clientX <= ttRect.right + padding &&
+        clientY >= ttRect.top - padding &&
+        clientY <= ttRect.bottom + padding
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Drop the native selection highlight when the phrase card goes away, but
+  // only when the selection still is that phrase (never someone else's).
+  function clearPhraseSelection() {
+    const phraseText = normalizeSelectedPhrase(state.tooltip.word).toLowerCase();
+    if (!phraseText) return;
+    try {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      if (normalizeSelectedPhrase(sel.toString()).toLowerCase() !== phraseText) return;
+      sel.removeAllRanges();
+    } catch (_err) {}
+  }
+
   async function showPhraseTooltip(info) {
     if (!info?.text) return;
 
-    clearTimeout(state.tooltip.hideTimer);
+    clearTooltipHideTimer();
     clearTimeout(state.tooltip.hoverIntentTimer);
     setActiveWordHighlight(null);
 
+    // Phrase cards follow the same lifecycle as word hover cards: pause while the
+    // pointer stays on them, resume as soon as the pointer leaves.
     if (videoEl && !videoEl.paused && state.settings?.autoPauseOnHover !== false) {
       videoEl.pause();
-      state.tooltip.pausedByHover = false;
-      state.tooltip.pausedByClick = true;
-    } else if (state.tooltip.pausedByHover) {
-      state.tooltip.pausedByHover = false;
-      state.tooltip.pausedByClick = true;
+      state.tooltip.pausedByHover = true;
+      state.tooltip.pausedByClick = false;
+    } else if (state.tooltip.pausedByClick) {
+      state.tooltip.pausedByClick = false;
+      state.tooltip.pausedByHover = true;
     }
 
     state.tooltip.visible = true;
-    state.tooltip.pinned = true;
+    state.tooltip.pinned = false;
     state.tooltip.savedWhileLoading = false;
     state.tooltip.mode = 'phrase';
     phraseClickGuardUntil = Date.now() + 300;
@@ -413,7 +497,7 @@
       tooltipEl.className = 'ytlr-tooltip ytlr-hidden';
 
       tooltipEl.addEventListener('mouseenter', () => {
-        clearTimeout(state.tooltip.hideTimer);
+        clearTooltipHideTimer();
       });
       tooltipEl.addEventListener('mouseleave', () => {
         if (!state.tooltip.pinned) {
@@ -679,7 +763,7 @@
     footer.className = 'ytlr-tt-footer';
     const hint = document.createElement('span');
     hint.textContent = isPhrase
-      ? '已选中短语 · Esc 或点击空白关闭'
+      ? '已选中短语 · 移开鼠标或按 Esc 关闭'
       : state.tooltip.pinned
         ? '已固定 · Esc 或点击空白关闭'
         : '点击单词可固定卡片';
@@ -745,7 +829,7 @@
     const pinned = Boolean(options?.pinned);
     const shouldPronounce = Boolean(options?.pronounce);
 
-    clearTimeout(state.tooltip.hideTimer);
+    clearTooltipHideTimer();
     setActiveWordHighlight(wordEl);
 
     // Handle playback pausing cleanly
@@ -833,9 +917,17 @@
     positionTooltip(wordEl);
   }
 
-  function scheduleHideTooltip(delayMs = 220) {
+  function clearTooltipHideTimer() {
     clearTimeout(state.tooltip.hideTimer);
+    state.tooltip.hideTimer = null;
+  }
+
+  function scheduleHideTooltip(delayMs = 220) {
+    // Never postpone an already scheduled close, otherwise roaming the subtitle
+    // or transcript keeps the card alive forever.
+    if (state.tooltip.hideTimer) return;
     state.tooltip.hideTimer = setTimeout(() => {
+      state.tooltip.hideTimer = null;
       if (!state.tooltip.pinned) {
         hideTooltip(true);
       }
@@ -844,10 +936,15 @@
 
   function hideTooltip(resumeIfPausedByExt = false) {
     clearTimeout(state.tooltip.hoverIntentTimer);
-    clearTimeout(state.tooltip.hideTimer);
+    clearTooltipHideTimer();
 
+    const wasPhrase = state.tooltip.mode === 'phrase';
     const wasPausedByHover = state.tooltip.pausedByHover;
     const wasPausedByClick = state.tooltip.pausedByClick;
+
+    if (wasPhrase) {
+      clearPhraseSelection();
+    }
 
     state.tooltip.visible = false;
     state.tooltip.pinned = false;
@@ -928,8 +1025,21 @@
       const wordEl = e.target?.closest?.('.ytlr-word');
       if (!wordEl || wordEl.contains(e.relatedTarget)) return;
 
-      clearTimeout(state.tooltip.hideTimer);
       clearTimeout(state.tooltip.hoverIntentTimer);
+
+      // While a phrase card is open, words under the selection only keep the
+      // card alive; they must not swap it for a single-word card. Once the
+      // pointer leaves the selected phrase the card (and its highlight) goes.
+      if (state.tooltip.visible && state.tooltip.mode === 'phrase') {
+        if (isPointerInsidePhraseCard(e.clientX, e.clientY)) {
+          clearTooltipHideTimer();
+        } else {
+          scheduleHideTooltip(220);
+        }
+        return;
+      }
+
+      clearTooltipHideTimer();
 
       if (state.tooltip.pinned && state.tooltip.anchorEl === wordEl) return;
 
@@ -948,6 +1058,14 @@
       const wordEl = e.target?.closest?.('.ytlr-word');
       if (!wordEl || wordEl.contains(e.relatedTarget)) return;
       clearTimeout(state.tooltip.hoverIntentTimer);
+
+      if (state.tooltip.visible && state.tooltip.mode === 'phrase') {
+        if (!isPointerInsidePhraseCard(e.clientX, e.clientY)) {
+          scheduleHideTooltip(220);
+        }
+        return;
+      }
+
       if (!state.tooltip.pinned) {
         scheduleHideTooltip(220);
       }
@@ -1070,7 +1188,11 @@
     overlayPosRaf = requestAnimationFrame(() => {
       overlayPosRaf = 0;
       applyOverlayPosition();
-      if (state.tooltip.visible && state.tooltip.pinned && state.tooltip.anchorEl) {
+      if (
+        state.tooltip.visible &&
+        (state.tooltip.pinned || state.tooltip.mode === 'phrase') &&
+        state.tooltip.anchorEl
+      ) {
         positionTooltip(state.tooltip.anchorEl);
       }
     });
@@ -2174,6 +2296,21 @@
       }, 0);
     },
     true
+  );
+
+  // A phrase card lives only while the pointer is on the selected phrase (or on
+  // the card); as soon as it moves away the card closes and the highlight goes.
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!state.tooltip.visible || state.tooltip.mode !== 'phrase') return;
+      if (isPointerInsidePhraseCard(e.clientX, e.clientY)) {
+        clearTooltipHideTimer();
+        return;
+      }
+      scheduleHideTooltip(220);
+    },
+    { passive: true, capture: true }
   );
 
   document.addEventListener('fullscreenchange', () => {

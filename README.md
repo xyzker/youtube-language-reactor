@@ -14,7 +14,9 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - **Auto-pause**: Optionally pauses the video while inspecting a word on hover and resumes when you move away; clicking pins the card open.
 - **Phrase Selection Lookup** (multi-word selection):
   - **Drag-select multiple words** in the subtitle overlay or transcript sidebar.
+  - **Word snapping**: if a drag starts or ends in the middle of a word, the selection automatically expands to the whole word — no need to line up the drag with the exact letters.
   - Automatically looks up the **Chinese translation of the phrase**, shows bilingual examples when available, and **speaks the phrase** (dictionary audio with TTS fallback).
+  - The phrase card behaves like the word hover card: it stays while the pointer is on the selected phrase and **closes by itself (with the selection highlight) as soon as the pointer moves away**; `Esc` or a click elsewhere also closes it.
   - Press `R` to save the phrase to your vocabulary book, or click the speaker button to replay it.
   - The subtitle overlay can still be repositioned by dragging its `⋮⋮ 拖动` handle.
 - **Side Transcript Panel**:
