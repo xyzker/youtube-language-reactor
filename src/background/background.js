@@ -1,4 +1,4 @@
-import { buildYoudaoVoiceUrl, lookupWord, translateSubtitleLine } from './dictionary-service.js';
+import { buildYoudaoVoiceUrl, lookupPhrase, lookupWord, translateSubtitleLine } from './dictionary-service.js';
 
 const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
 const VOCAB_KEY = 'ytlr_vocab';
@@ -110,6 +110,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     lookupWord(msg.word, msg.accent || 'us')
       .then((entry) => sendResponse({ ok: Boolean(entry), entry }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Lookup failed' }));
+    return true;
+  }
+
+  if (msg.type === 'LOOKUP_PHRASE') {
+    lookupPhrase(msg.text, msg.accent || 'us')
+      .then((entry) => sendResponse({ ok: Boolean(entry), entry }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Phrase lookup failed' }));
     return true;
   }
 

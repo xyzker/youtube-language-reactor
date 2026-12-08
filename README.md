@@ -12,6 +12,11 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - Displays **US/UK IPA pronunciation**, **complete Chinese explanations (词性与完整中文释义)**, contraction/lemma hints, and **bilingual example sentences (双语例句)**.
   - **Pronounces the word** using real recorded dictionary audio via an MV3 Offscreen player (with `window.speechSynthesis` TTS automatic fallback).
   - **Auto-pause**: Optionally pauses the video while inspecting a word on hover and resumes when you move away; clicking pins the card open.
+- **Phrase Selection Lookup** (multi-word selection):
+  - **Drag-select multiple words** in the subtitle overlay or transcript sidebar.
+  - Automatically looks up the **Chinese translation of the phrase**, shows bilingual examples when available, and **speaks the phrase** (dictionary audio with TTS fallback).
+  - Press `R` to save the phrase to your vocabulary book, or click the speaker button to replay it.
+  - The subtitle overlay can still be repositioned by dragging its `⋮⋮ 拖动` handle.
 - **Side Transcript Panel**:
   - Time-synced scrollable English transcript next to the video.
   - Click any timestamp to jump there, search keywords, switch English subtitle tracks, or toggle bilingual Chinese line translation.
@@ -21,7 +26,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - `A`: Previous subtitle cue
   - `S`: Repeat current subtitle cue
   - `D`: Next subtitle cue
-  - `R`: Add/remove word in vocabulary book (when dictionary card is open)
+  - `R`: Add/remove the current word or selected phrase in the vocabulary book (when the dictionary card is open)
   - `Esc`: Close dictionary card
 
 ## Installation (Chrome Developer Mode)

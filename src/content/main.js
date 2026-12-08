@@ -32,6 +32,7 @@
     tooltip: {
       visible: false,
       pinned: false,
+      mode: 'word',
       pausedByHover: false,
       pausedByClick: false,
       savedWhileLoading: false,
@@ -171,6 +172,7 @@
 
   // ==================== Audio Pronunciation ====================
   let speakTtsTimer = null;
+  let phraseClickGuardUntil = 0;
 
   function pickTtsVoice(accent) {
     if (!cachedVoices.length && 'speechSynthesis' in window) {
@@ -236,6 +238,170 @@
     }
   }
 
+  // ==================== Phrase Selection ====================
+  const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
+  const MAX_PHRASE_CHARS = 300;
+
+  function normalizeSelectedPhrase(raw) {
+    return String(raw || '')
+      .replace(/[’‘]/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .replace(/[^A-Za-z0-9]+$/, '')
+      .trim();
+  }
+
+  function countPhraseWords(text) {
+    const matches = String(text || '').match(PHRASE_WORD_RE);
+    return matches ? matches.length : 0;
+  }
+
+  function createSelectionAnchor(range, fallbackRect) {
+    let clonedRange = null;
+    try {
+      clonedRange = range.cloneRange();
+    } catch (_err) {}
+
+    return {
+      get isConnected() {
+        if (!clonedRange) return false;
+        try {
+          return Boolean(clonedRange.startContainer?.isConnected && clonedRange.endContainer?.isConnected);
+        } catch (_err) {
+          return false;
+        }
+      },
+      getBoundingClientRect() {
+        if (clonedRange) {
+          try {
+            const rect = clonedRange.getBoundingClientRect();
+            if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+          } catch (_err) {}
+        }
+        return fallbackRect;
+      }
+    };
+  }
+
+  function getPhraseSelectionInfo() {
+    if (!state.settings?.enabled) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+
+    const range = sel.getRangeAt(0);
+    const text = normalizeSelectedPhrase(range.toString());
+    if (!text || text.length > MAX_PHRASE_CHARS) return null;
+
+    const wordCount = countPhraseWords(text);
+    if (wordCount < 2) return null;
+
+    const startNode = range.startContainer;
+    const endNode = range.endContainer;
+    const startEl = startNode?.nodeType === 1 ? startNode : startNode?.parentElement;
+    const endEl = endNode?.nodeType === 1 ? endNode : endNode?.parentElement;
+    const root = startEl?.closest?.('.ytlr-sub-en, .ytlr-cue-en');
+    if (!root || !endEl || !root.contains(endEl)) return null;
+
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
+
+    return {
+      text,
+      wordCount,
+      range: range.cloneRange(),
+      rect,
+      context: (root.textContent || '').replace(/\s+/g, ' ').trim()
+    };
+  }
+
+  async function showPhraseTooltip(info) {
+    if (!info?.text) return;
+
+    clearTimeout(state.tooltip.hideTimer);
+    clearTimeout(state.tooltip.hoverIntentTimer);
+    setActiveWordHighlight(null);
+
+    if (videoEl && !videoEl.paused && state.settings?.autoPauseOnHover !== false) {
+      videoEl.pause();
+      state.tooltip.pausedByHover = false;
+      state.tooltip.pausedByClick = true;
+    } else if (state.tooltip.pausedByHover) {
+      state.tooltip.pausedByHover = false;
+      state.tooltip.pausedByClick = true;
+    }
+
+    state.tooltip.visible = true;
+    state.tooltip.pinned = true;
+    state.tooltip.savedWhileLoading = false;
+    state.tooltip.mode = 'phrase';
+    phraseClickGuardUntil = Date.now() + 300;
+    state.tooltip.word = info.text;
+    state.tooltip.displayWord = info.text;
+    state.tooltip.context = info.context || '';
+    state.tooltip.lookupSeq += 1;
+    const seq = state.tooltip.lookupSeq;
+    const anchorEl = createSelectionAnchor(info.range, info.rect);
+    state.tooltip.anchorEl = anchorEl;
+
+    const accent = state.settings?.accent || 'us';
+    const cacheKey = `phrase::${info.text.toLowerCase()}::${accent}`;
+    const cached = state.dictCache.get(cacheKey) || null;
+
+    state.tooltip.entry = cached;
+    const tt = ensureTooltipEl();
+    renderTooltipContent(!cached, cached);
+    tt.classList.remove('ytlr-hidden');
+    positionTooltip(anchorEl);
+
+    if (state.settings?.autoPronounceOnHover !== false) {
+      pronounceWord(info.text, cached?.audioUrl || '');
+    }
+
+    if (cached) return;
+
+    const res = await sendRuntimeMessage({
+      type: 'LOOKUP_PHRASE',
+      text: info.text,
+      accent
+    });
+
+    if (seq !== state.tooltip.lookupSeq || !state.tooltip.visible || state.tooltip.mode !== 'phrase') {
+      return;
+    }
+
+    const entry = res?.entry || {
+      word: info.text,
+      isPhrase: true,
+      wordCount: info.wordCount,
+      phonetic: '',
+      chineseMeanings: [{ pos: '短语', meanings: ['未查询到短语释义'] }],
+      chineseSummary: '未查询到短语释义',
+      examples: []
+    };
+
+    if (res?.ok && res?.entry) {
+      state.dictCache.set(cacheKey, entry);
+      const phraseKey = info.text.toLowerCase();
+      if (state.tooltip.savedWhileLoading && state.savedWords.has(phraseKey)) {
+        sendRuntimeMessage({
+          type: 'SAVE_VOCAB',
+          item: {
+            word: phraseKey,
+            phonetic: entry.phonetic || '',
+            chineseSummary: entry.chineseSummary || '',
+            context: state.tooltip.context || ''
+          }
+        });
+      }
+    }
+    state.tooltip.savedWhileLoading = false;
+
+    state.tooltip.entry = entry;
+    renderTooltipContent(false, entry);
+    positionTooltip(state.tooltip.anchorEl || anchorEl);
+  }
+
   // ==================== Dictionary Tooltip ====================
   function getTooltipMountRoot() {
     return document.fullscreenElement || document.body;
@@ -297,6 +463,7 @@
   function renderTooltipContent(loading, entry) {
     const el = ensureTooltipEl();
     clearChildren(el);
+    const isPhrase = state.tooltip.mode === 'phrase' || Boolean(entry?.isPhrase);
 
     // Header
     const header = document.createElement('div');
@@ -306,11 +473,18 @@
     titleWrap.className = 'ytlr-tt-title-wrap';
 
     const wordEl = document.createElement('span');
-    wordEl.className = 'ytlr-tt-word';
+    wordEl.className = isPhrase ? 'ytlr-tt-word ytlr-tt-phrase-word' : 'ytlr-tt-word';
     wordEl.textContent = state.tooltip.displayWord || state.tooltip.word;
     titleWrap.appendChild(wordEl);
 
-    if (entry?.lemma) {
+    if (isPhrase) {
+      const phraseBadge = document.createElement('span');
+      phraseBadge.className = 'ytlr-tt-lemma ytlr-tt-phrase-badge';
+      const phraseWordCount =
+        Number(entry?.wordCount) || countPhraseWords(state.tooltip.displayWord || state.tooltip.word);
+      phraseBadge.textContent = phraseWordCount > 0 ? `短语 · ${phraseWordCount} 词` : '短语';
+      titleWrap.appendChild(phraseBadge);
+    } else if (entry?.lemma) {
       const lemmaEl = document.createElement('span');
       lemmaEl.className = 'ytlr-tt-lemma';
       lemmaEl.textContent = `原形: ${entry.lemma}`;
@@ -355,7 +529,7 @@
     const speakBtn = document.createElement('button');
     speakBtn.type = 'button';
     speakBtn.className = 'ytlr-tt-speak-btn';
-    speakBtn.title = '点击发音';
+    speakBtn.title = isPhrase ? '朗读短语' : '点击发音';
 
     const accentTag = document.createElement('span');
     accentTag.className = 'ytlr-tt-accent-tag';
@@ -366,7 +540,13 @@
 
     const ipaSpan = document.createElement('span');
     ipaSpan.className = 'ytlr-tt-ipa';
-    ipaSpan.textContent = entry?.phonetic || (loading ? '查询音标中...' : '点击朗读');
+    if (entry?.phonetic) {
+      ipaSpan.textContent = entry.phonetic;
+    } else if (loading) {
+      ipaSpan.textContent = isPhrase ? '查询短语释义中...' : '查询音标中...';
+    } else {
+      ipaSpan.textContent = isPhrase ? '朗读短语' : '点击朗读';
+    }
 
     speakBtn.appendChild(speakerIcon);
     speakBtn.appendChild(accentTag);
@@ -378,7 +558,7 @@
     phoneticRow.appendChild(speakBtn);
 
     // Show alternate accent phonetic if different
-    if (entry?.phoneticUs && entry?.phoneticUk && entry.phoneticUs !== entry.phoneticUk) {
+    if (!isPhrase && entry?.phoneticUs && entry?.phoneticUk && entry.phoneticUs !== entry.phoneticUk) {
       const altIpa = document.createElement('span');
       altIpa.className = 'ytlr-tt-lemma';
       const isUk = state.settings?.accent === 'uk';
@@ -395,7 +575,9 @@
     if (loading && !entry) {
       const loadingEl = document.createElement('div');
       loadingEl.className = 'ytlr-tt-loading';
-      loadingEl.textContent = '正在查询完整中文释义、音标与例句...';
+      loadingEl.textContent = isPhrase
+        ? '正在查询短语释义与双语例句...'
+        : '正在查询完整中文释义、音标与例句...';
       el.appendChild(loadingEl);
       return;
     }
@@ -433,7 +615,7 @@
     }
     body.appendChild(cnList);
 
-    if (entry?.contractionNote) {
+    if (!isPhrase && entry?.contractionNote) {
       const note = document.createElement('div');
       note.className = 'ytlr-tt-contraction';
       note.textContent = `完整形式: ${entry.contractionNote}`;
@@ -496,9 +678,17 @@
     const footer = document.createElement('div');
     footer.className = 'ytlr-tt-footer';
     const hint = document.createElement('span');
-    hint.textContent = state.tooltip.pinned ? '已固定 · Esc 或点击空白关闭' : '点击单词可固定卡片';
+    hint.textContent = isPhrase
+      ? '已选中短语 · Esc 或点击空白关闭'
+      : state.tooltip.pinned
+        ? '已固定 · Esc 或点击空白关闭'
+        : '点击单词可固定卡片';
     const shortcutHint = document.createElement('span');
-    shortcutHint.textContent = isSaved ? '已收藏 · 按 R 移出' : '按 R 加入生词本';
+    shortcutHint.textContent = isSaved
+      ? '已收藏 · 按 R 移出'
+      : isPhrase
+        ? '按 R 收藏短语'
+        : '按 R 加入生词本';
     footer.appendChild(hint);
     footer.appendChild(shortcutHint);
     el.appendChild(footer);
@@ -540,7 +730,7 @@
 
   function setActiveWordHighlight(wordEl) {
     if (state.tooltip.anchorEl && state.tooltip.anchorEl !== wordEl) {
-      state.tooltip.anchorEl.classList.remove('ytlr-word-active');
+      state.tooltip.anchorEl.classList?.remove('ytlr-word-active');
     }
     if (wordEl) {
       wordEl.classList.add('ytlr-word-active');
@@ -576,6 +766,7 @@
 
     state.tooltip.visible = true;
     state.tooltip.pinned = pinned;
+    state.tooltip.mode = 'word';
     state.tooltip.savedWhileLoading = false;
     state.tooltip.word = word;
     state.tooltip.displayWord = wordEl.dataset.display || word;
@@ -660,6 +851,7 @@
 
     state.tooltip.visible = false;
     state.tooltip.pinned = false;
+    state.tooltip.mode = 'word';
     state.tooltip.pausedByHover = false;
     state.tooltip.pausedByClick = false;
     state.tooltip.savedWhileLoading = false;
@@ -730,6 +922,8 @@
     container.addEventListener('mouseover', (e) => {
       if (!state.settings?.enabled) return;
       if (state.settings.triggerMode === 'click') return;
+      const currentSelection = window.getSelection();
+      if (currentSelection && !currentSelection.isCollapsed) return;
 
       const wordEl = e.target?.closest?.('.ytlr-word');
       if (!wordEl || wordEl.contains(e.relatedTarget)) return;
@@ -741,6 +935,8 @@
 
       state.tooltip.hoverIntentTimer = setTimeout(() => {
         if (!wordEl.isConnected) return;
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed) return;
         showWordTooltip(wordEl, {
           pinned: false,
           pronounce: state.settings.autoPronounceOnHover !== false
@@ -759,6 +955,8 @@
 
     container.addEventListener('click', (e) => {
       if (!state.settings?.enabled) return;
+      const currentSelection = window.getSelection();
+      if (currentSelection && !currentSelection.isCollapsed) return;
       const wordEl = e.target?.closest?.('.ytlr-word');
       if (!wordEl) return;
       e.preventDefault();
@@ -916,7 +1114,7 @@
     if (!overlayEl || !playerEl) return;
     dragState.moved = true;
     clearTimeout(state.tooltip.hoverIntentTimer);
-    if (state.tooltip.visible && !state.tooltip.pinned) {
+    if (state.tooltip.visible && (!state.tooltip.pinned || state.tooltip.mode === 'phrase')) {
       hideTooltip(false);
     }
     try {
@@ -933,7 +1131,7 @@
     if (e.altKey) return;
 
     const isDragHandle = Boolean(e.target?.closest?.('.ytlr-mini-drag'));
-    if (!isDragHandle && e.target?.closest?.('button')) return;
+    if (!isDragHandle) return;
 
     e.stopPropagation();
 
@@ -1124,8 +1322,7 @@
         'mousedown',
         (e) => {
           if (e.button !== 0 || e.altKey || !state.settings?.enabled) return;
-          const isDragHandle = Boolean(e.target?.closest?.('.ytlr-mini-drag'));
-          if (!isDragHandle && e.target?.closest?.('button')) return;
+          if (!e.target?.closest?.('.ytlr-mini-drag')) return;
           e.preventDefault();
         },
         true
@@ -1952,10 +2149,32 @@
   );
 
   document.addEventListener('click', (e) => {
+    if (Date.now() < phraseClickGuardUntil) return;
     if (!state.tooltip.visible) return;
     if (tooltipEl?.contains(e.target) || e.target?.closest?.('.ytlr-word')) return;
-    hideTooltip(false);
+    const wasPhrase = state.tooltip.mode === 'phrase';
+    hideTooltip(wasPhrase);
   });
+
+  // Drag-select multiple words in a subtitle line to look up and speak the phrase.
+  document.addEventListener(
+    'pointerup',
+    (e) => {
+      if (e.button !== 0) return;
+      if (!state.settings?.enabled) return;
+      if (e.target?.closest?.('.ytlr-tooltip')) return;
+
+      // Wait for the click that follows the drag, then inspect the final selection.
+      setTimeout(() => {
+        if (!state.settings?.enabled) return;
+        if (dragState.active && dragState.moved) return;
+        const info = getPhraseSelectionInfo();
+        if (!info) return;
+        showPhraseTooltip(info);
+      }, 0);
+    },
+    true
+  );
 
   document.addEventListener('fullscreenchange', () => {
     scheduleOverlayReposition();

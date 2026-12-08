@@ -6,6 +6,10 @@ const CACHE_VERSION = 2;
 const MAX_STORED_ENTRIES = 1000;
 const MAX_EXAMPLES = 2;
 const FETCH_TIMEOUT_MS = 3500;
+const PHRASE_CACHE_PREFIX = 'phrase:';
+const MAX_PHRASE_CHARS = 300;
+const MAX_PHRASE_TERMS_PER_GROUP = 8;
+const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
 
 const POS_TAG_SOURCE =
   '(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|num|int|interj|aux|modal|abbr|contr|det|part|pl|prefix|suffix|link-v|comb)';
@@ -719,6 +723,158 @@ export async function lookupWord(rawWord, accent = 'us') {
 
   if (chineseSummary) {
     await saveToCache(clean, entry);
+  }
+
+  return attachPreferredAccent(entry, accent, entry.source);
+}
+
+function normalizePhraseText(rawText) {
+  return String(rawText || '')
+    .replace(/[’‘]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .replace(/[^A-Za-z0-9]+$/, '')
+    .trim();
+}
+
+function countPhraseWords(text) {
+  const matches = String(text || '').match(PHRASE_WORD_RE);
+  return matches ? matches.length : 0;
+}
+
+function getPhraseWebPrimary(webMeanings) {
+  if (!Array.isArray(webMeanings)) return '';
+  for (const group of webMeanings) {
+    const meanings = Array.isArray(group?.meanings) ? group.meanings : [];
+    for (const meaning of meanings) {
+      const text = String(meaning || '').trim();
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
+function buildPhraseMeanings(youdaoRes, googleRes, translation) {
+  const groups = [];
+  const seen = new Set();
+
+  if (translation) {
+    groups.push({ pos: '释义', meanings: [translation] });
+    seen.add(translation.toLowerCase());
+  }
+
+  const appendGroups = (sourceGroups, fallbackPos) => {
+    if (!Array.isArray(sourceGroups)) return;
+    for (const group of sourceGroups) {
+      const pos = String(group?.pos || fallbackPos || '').trim();
+      const meanings = [];
+      const rawMeanings = Array.isArray(group?.meanings) ? group.meanings : [];
+      for (const raw of rawMeanings) {
+        const meaning = String(raw || '').trim();
+        if (!meaning) continue;
+        const key = meaning.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        meanings.push(meaning);
+        if (meanings.length >= MAX_PHRASE_TERMS_PER_GROUP) break;
+      }
+      if (meanings.length > 0) {
+        groups.push({ pos, meanings });
+      }
+    }
+  };
+
+  appendGroups(googleRes?.chineseMeanings, '');
+  appendGroups(youdaoRes?.chineseMeanings, '短语');
+  appendGroups(youdaoRes?.webMeanings, '短语');
+
+  return mergeMeaningGroups(groups);
+}
+
+function collectPhraseExamples(youdaoRes, googleRes) {
+  const examples = [];
+  const seenEn = new Set();
+  const seenCn = new Set();
+
+  if (Array.isArray(youdaoRes?.examples) && youdaoRes.examples.length > 0) {
+    appendUniqueExamples(examples, seenEn, seenCn, youdaoRes.examples);
+  }
+  if (examples.length < MAX_EXAMPLES && Array.isArray(googleRes?.examples)) {
+    appendUniqueExamples(examples, seenEn, seenCn, googleRes.examples);
+  }
+
+  return examples;
+}
+
+async function readPhraseCache(cacheKey, accent) {
+  const memHit = memDictCache.get(cacheKey);
+  if (memHit?.v === CACHE_VERSION && memHit.chineseSummary) {
+    return attachPreferredAccent(memHit, accent, 'cache');
+  }
+
+  const store = await getPersistedCache();
+  const stored = store[cacheKey];
+  if (stored?.v === CACHE_VERSION && stored.chineseSummary) {
+    memDictCache.set(cacheKey, stored);
+    return attachPreferredAccent(stored, accent, 'cache');
+  }
+
+  return null;
+}
+
+export async function lookupPhrase(rawText, accent = 'us') {
+  const clean = normalizePhraseText(rawText);
+  const wordCount = countPhraseWords(clean);
+
+  if (!clean || wordCount === 0) return null;
+  if (clean.length > MAX_PHRASE_CHARS) return null;
+  if (wordCount < 2) return lookupWord(clean, accent);
+
+  const cacheKey = `${PHRASE_CACHE_PREFIX}${clean.toLowerCase()}`;
+  const cached = await readPhraseCache(cacheKey, accent);
+  if (cached) return cached;
+
+  const [youdaoRes, googleRes] = await Promise.all([
+    fetchYoudaoDetail(clean),
+    fetchGoogleDict(clean, true)
+  ]);
+
+  let translation = getPhraseWebPrimary(youdaoRes?.webMeanings) || googleRes?.translation || '';
+  if (!translation) {
+    translation = await fetchMyMemory(clean);
+  }
+
+  const chineseMeanings = buildPhraseMeanings(youdaoRes, googleRes, translation);
+  if (chineseMeanings.length === 0) {
+    const fallbackTranslation = translation || (await fetchMyMemory(clean));
+    if (fallbackTranslation) {
+      chineseMeanings.push({ pos: '释义', meanings: [fallbackTranslation] });
+    }
+  }
+
+  const examples = collectPhraseExamples(youdaoRes, googleRes);
+  const chineseSummary = formatChineseSummary(chineseMeanings, translation);
+
+  const entry = {
+    v: CACHE_VERSION,
+    word: clean,
+    isPhrase: true,
+    wordCount,
+    lemma: '',
+    contractionNote: '',
+    phoneticUs: '',
+    phoneticUk: '',
+    audioUs: buildYoudaoVoiceUrl(clean, 'us'),
+    audioUk: buildYoudaoVoiceUrl(clean, 'uk'),
+    chineseMeanings,
+    chineseSummary: chineseSummary || '未查询到短语释义',
+    examples,
+    source: youdaoRes || googleRes ? 'phrase' : 'fallback'
+  };
+
+  if (chineseSummary) {
+    await saveToCache(cacheKey, entry);
   }
 
   return attachPreferredAccent(entry, accent, entry.source);

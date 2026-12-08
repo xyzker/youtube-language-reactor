@@ -58,7 +58,7 @@ html.ytlr-hide-native-cc .ytp-caption-window-container {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   text-align: center;
   user-select: text;
-  cursor: grab;
+  cursor: default;
   touch-action: none;
 }
 
@@ -149,6 +149,7 @@ html.ytlr-is-dragging * {
 
 .ytlr-sub-en {
   color: #ffffff;
+  cursor: text;
   font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: var(--ytlr-font-size, 24px);
   font-weight: 500;
@@ -294,6 +295,19 @@ html.ytlr-is-dragging * {
   font-weight: 700;
   color: #ffffff;
   line-height: 1.2;
+}
+
+.ytlr-tt-word.ytlr-tt-phrase-word {
+  font-size: 16.5px;
+  line-height: 1.38;
+  max-width: 290px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ytlr-tt-lemma.ytlr-tt-phrase-badge {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.15);
 }
 
 .ytlr-tt-lemma {
@@ -740,6 +754,7 @@ html.ytlr-is-dragging * {
   font-size: 13.5px;
   line-height: 1.5;
   color: #f1f5f9;
+  user-select: text;
 }
 
 .ytlr-cue-cn {
