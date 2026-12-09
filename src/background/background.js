@@ -1,4 +1,5 @@
 import { buildYoudaoVoiceUrl, lookupPhrase, lookupWord, translateSubtitleLine } from './dictionary-service.js';
+import { fetchSponsorSegments } from './sponsor-service.js';
 
 const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
 const VOCAB_KEY = 'ytlr_vocab';
@@ -124,6 +125,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     translateSubtitleLine(msg.text)
       .then((translation) => sendResponse({ ok: Boolean(translation), translation }))
       .catch(() => sendResponse({ ok: false, translation: '' }));
+    return true;
+  }
+
+  if (msg.type === 'GET_SPONSOR_SEGMENTS') {
+    fetchSponsorSegments(msg.videoId)
+      .then((segments) => sendResponse({ ok: Boolean(segments), segments: segments || [] }))
+      .catch(() => sendResponse({ ok: false, segments: [] }));
     return true;
   }
 

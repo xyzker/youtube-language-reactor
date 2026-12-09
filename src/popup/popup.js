@@ -8,6 +8,8 @@
 
   const CHECKBOX_KEYS = [
     'enabled',
+    'skipAds',
+    'skipSponsors',
     'autoPronounceOnHover',
     'autoPauseOnHover',
     'showLineTranslation',

@@ -31,6 +31,16 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - `D`: Next subtitle cue
   - `R`: Add/remove the current word or selected phrase in the vocabulary book (when the dictionary card is open)
   - `Esc`: Close dictionary card
+- **Ad & Sponsor Skipping** (both on by default, toggle in the popup):
+  - **Video ads** are muted and played at 4x, then fast-forwarded to their end; overlay banner ads are closed. The video's original sound and speed are restored afterward. YouTube's Skip button is deliberately not clicked — its handler checks `event.isTrusted` and reports scripted clicks as an abnormality — and no ad request is blocked.
+  - **Sponsor segments** listed in SponsorBlock's `sponsor` category are jumped over automatically, with a short note on the player. A segment recorded for a different cut (duration differs by more than 3 s) is ignored, and a sponsor part you deliberately seek into is kept for that video.
+
+## Ad skipping notes
+
+- This extension does not block ad network requests or edit YouTube player replies. It rides out ads silently at 4x, so it avoids the network/reply tampering that triggers YouTube's anti-adblock checks. Ads still count as shown to YouTube; the feature is for personal, educational use.
+- YouTube renames player classes periodically. The ad-state and banner-close selectors live in `src/content/ad-skip.js`.
+- Ads that YouTube stitches into the main video stream without the player's `ad-showing` state may not be detected; blocking ad requests is out of scope (see above).
+- SponsorBlock is queried with only the first 4 hex characters of the SHA-256 of the video ID, so the server does not learn which video is watched. Results stay in the service worker's memory and are never written to storage. See `THIRD_PARTY_NOTICES.md` for attribution.
 
 ## Installation (Chrome Developer Mode)
 
@@ -46,8 +56,10 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge
 - `src/content/tokenizer.js` — English word/contraction/hyphenation tokenizer
 - `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, and transcript sidebar
-- `src/content/styles.css` — Dark-themed overlay, tooltip, and sidebar styling
+- `src/content/ad-skip.js` — Video ad mute/fast-forward and SponsorBlock sponsor-segment skipping
+- `src/content/styles.css` — Dark-themed overlay, tooltip, sidebar, and skip-note styling
 - `src/background/background.js` — Extension service worker & vocabulary storage
+- `src/background/sponsor-service.js` — Privacy-preserving SponsorBlock API client and in-memory cache
 - `src/background/dictionary-service.js` — Multi-source English→Chinese lookup, phonetics, and caching
 - `src/background/lemmatizer.js` — Inflection & contraction normalization
 - `src/background/mini-dict.js` — Offline core English-Chinese dictionary with IPA

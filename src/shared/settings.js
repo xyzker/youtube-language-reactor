@@ -51,6 +51,8 @@
 
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
+    skipAds: true,
+    skipSponsors: true,
     triggerMode: 'hover', // 'hover' (hover + click) | 'click' (click only)
     autoPronounceOnHover: true,
     autoPauseOnHover: true,
