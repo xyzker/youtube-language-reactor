@@ -24,6 +24,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - Click any timestamp to jump there, search keywords, switch English subtitle tracks, or toggle bilingual Chinese line translation.
 - **Vocabulary Book & Export**:
   - Bookmark words (`☆ / ★` or press `R` while viewing a definition) right from the popup card and export saved words as CSV (with UTF-8 BOM for Excel/Anki).
+  - Saved words are underlined in the subtitle overlay and transcript. Saved **phrases** get one continuous underline across all of their words (spaces, punctuation, and line wraps included).
 - **Shortcuts**:
   - `A`: Previous subtitle cue
   - `S`: Repeat current subtitle cue

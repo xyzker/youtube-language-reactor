@@ -73,9 +73,76 @@
     return frag;
   }
 
+  const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
+
+  function splitPhraseWords(text) {
+    if (!text || typeof text !== 'string') return [];
+    const matches = text.match(PHRASE_WORD_RE) || [];
+    const words = [];
+    for (const match of matches) {
+      const normalized = normalizeLookupWord(match);
+      if (normalized) words.push(normalized);
+    }
+    return words;
+  }
+
+  // Vocabulary keys are stored exactly as the user selected them, e.g. "a little
+  // bit" or "take, off". Only multi-word keys become phrase match lists; single
+  // words stay plain set membership in the caller.
+  function getSavedPhraseWordLists(savedWords) {
+    const lists = [];
+    if (!savedWords) return lists;
+    for (const key of savedWords) {
+      if (!key || typeof key !== 'string') continue;
+      const words = splitPhraseWords(key);
+      if (words.length >= 2) lists.push(words);
+    }
+    lists.sort((a, b) => b.length - a.length);
+    return lists;
+  }
+
+  // Returns the consecutive word runs covered by any saved phrase occurrence.
+  // Consecutive word tokens are compared directly, so punctuation between them
+  // is ignored and each phrase stays a single connected run.
+  function collectPhraseWordRuns(words, phraseLists) {
+    const runs = [];
+    if (!Array.isArray(words) || !Array.isArray(phraseLists)) return runs;
+    for (let i = 0; i < words.length; i += 1) {
+      for (const parts of phraseLists) {
+        if (i + parts.length > words.length) continue;
+        let matches = true;
+        for (let k = 0; k < parts.length; k += 1) {
+          if (words[i + k] !== parts[k]) {
+            matches = false;
+            break;
+          }
+        }
+        if (!matches) continue;
+        const run = [];
+        for (let k = 0; k < parts.length; k += 1) run.push(i + k);
+        runs.push(run);
+        i += parts.length - 1;
+        break;
+      }
+    }
+    return runs;
+  }
+
+  function collectPhraseWordIndexes(words, phraseLists) {
+    const marked = new Set();
+    for (const run of collectPhraseWordRuns(words, phraseLists)) {
+      for (const index of run) marked.add(index);
+    }
+    return marked;
+  }
+
   global.YTLR_TOKENIZER = {
     normalizeLookupWord,
     tokenizeText,
-    renderTokenizedFragment
+    renderTokenizedFragment,
+    splitPhraseWords,
+    getSavedPhraseWordLists,
+    collectPhraseWordRuns,
+    collectPhraseWordIndexes
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

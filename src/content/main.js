@@ -2,7 +2,11 @@
   'use strict';
 
   const { getFontStack, loadSettings, normalizeSubtitlePosition, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
-  const { renderTokenizedFragment } = globalThis.YTLR_TOKENIZER;
+  const {
+    collectPhraseWordRuns,
+    getSavedPhraseWordLists,
+    renderTokenizedFragment
+  } = globalThis.YTLR_TOKENIZER;
 
   const BRIDGE_SOURCE = 'YTLR_BRIDGE';
   const CONTENT_SOURCE = 'YTLR_CONTENT';
@@ -1001,14 +1005,111 @@
     }
   }
 
-  function refreshSavedWordMarks() {
-    document.querySelectorAll('.ytlr-word').forEach((el) => {
-      const w = el.dataset.word;
-      if (w && state.savedWords.has(w)) {
-        el.classList.add('ytlr-word-saved');
-      } else {
-        el.classList.remove('ytlr-word-saved');
+  const savedUnderlineMetrics = new Map();
+
+  // Baseline position of the word spans, used to place a connected phrase underline
+  // exactly where the CSS text-decoration underline of a single saved word sits.
+  function getSavedUnderlineMetrics(el) {
+    const style = window.getComputedStyle(el);
+    const key = `${style.fontFamily}|${style.fontSize}|${style.fontWeight}|${style.lineHeight}`;
+    const cached = savedUnderlineMetrics.get(key);
+    if (cached) return cached;
+
+    const fontSize = parseFloat(style.fontSize) || 16;
+    const lineHeight =
+      style.lineHeight === 'normal'
+        ? fontSize * 1.2
+        : parseFloat(style.lineHeight) || fontSize * 1.2;
+    let ascent = fontSize * 0.8;
+    let descent = fontSize * 0.2;
+    try {
+      const ctx = document.createElement('canvas').getContext('2d');
+      if (ctx) {
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const measured = ctx.measureText('Hg');
+        ascent = measured.fontBoundingBoxAscent || measured.actualBoundingBoxAscent || ascent;
+        descent = measured.fontBoundingBoxDescent || measured.actualBoundingBoxDescent || descent;
       }
+    } catch (_err) {
+      // Fall back to the approximate ascent/descent above.
+    }
+
+    // Inline-word boxes are line-height tall; center the font box in that leading and
+    // add the CSS text-underline-offset (4px) used by .ytlr-word-saved.
+    const halfLeading = Math.max(0, (lineHeight - (ascent + descent)) / 2);
+    const metrics = { baseline: halfLeading + ascent, offset: 4, thickness: 2 };
+    savedUnderlineMetrics.set(key, metrics);
+    return metrics;
+  }
+
+  function drawSavedPhraseUnderlines(container, coveredEls) {
+    if (!container || coveredEls.length === 0) return;
+    const containerRect = container.getBoundingClientRect();
+    const originX = containerRect.left + (container.clientLeft || 0);
+    const originY = containerRect.top + (container.clientTop || 0);
+    const lines = new Map();
+
+    coveredEls.forEach((el) => {
+      if (!el.isConnected) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) return;
+      const metrics = getSavedUnderlineMetrics(el);
+      const key = Math.round(rect.top);
+      const underlineTop = rect.top + metrics.baseline + metrics.offset;
+      const bounds = lines.get(key);
+      if (!bounds) {
+        lines.set(key, { left: rect.left, right: rect.right, top: underlineTop });
+      } else {
+        bounds.left = Math.min(bounds.left, rect.left);
+        bounds.right = Math.max(bounds.right, rect.right);
+      }
+    });
+
+    lines.forEach(({ left, right, top }) => {
+      const line = document.createElement('div');
+      line.className = 'ytlr-saved-underline';
+      line.style.left = `${left - originX}px`;
+      line.style.top = `${top - originY}px`;
+      line.style.width = `${Math.max(0, right - left)}px`;
+      container.appendChild(line);
+    });
+  }
+
+  function refreshSavedWordMarks() {
+    // Saved phrases (multi-word vocab keys) normally never match a single token, so
+    // resolve them into connected runs over the words of each rendered cue.
+    const phraseLists = getSavedPhraseWordLists(state.savedWords);
+    const phraseWordEls = new Set();
+
+    // Rebuild connected underline elements from scratch; they are empty absolute
+    // divs, so removing/adding them never touches the selectable word spans.
+    document.querySelectorAll('.ytlr-saved-underline').forEach((el) => el.remove());
+
+    if (phraseLists.length > 0) {
+      const containers = new Set();
+      document.querySelectorAll('.ytlr-word').forEach((el) => {
+        const container = el.closest('.ytlr-sub-en, .ytlr-cue-en');
+        if (container) containers.add(container);
+      });
+      containers.forEach((container) => {
+        const wordEls = Array.from(container.querySelectorAll('.ytlr-word'));
+        const runs = collectPhraseWordRuns(
+          wordEls.map((node) => node.dataset.word || ''),
+          phraseLists
+        );
+        runs.forEach((run) => {
+          const covered = run.map((index) => wordEls[index]);
+          covered.forEach((el) => phraseWordEls.add(el));
+          drawSavedPhraseUnderlines(container, covered);
+        });
+      });
+    }
+
+    document.querySelectorAll('.ytlr-word').forEach((el) => {
+      const word = el.dataset.word;
+      const isSavedWord = Boolean(word && state.savedWords.has(word));
+      // Words covered by a saved phrase are underlined by the connected run instead.
+      el.classList.toggle('ytlr-word-saved', isSavedWord && !phraseWordEls.has(el));
     });
   }
 
@@ -1188,6 +1289,9 @@
     overlayPosRaf = requestAnimationFrame(() => {
       overlayPosRaf = 0;
       applyOverlayPosition();
+      // Rewrap after a player/overlay resize changes line breaks: keep saved phrase
+      // underlines anchored to the words they cover.
+      refreshSavedWordMarks();
       if (
         state.tooltip.visible &&
         (state.tooltip.pinned || state.tooltip.mode === 'phrase') &&
@@ -2016,6 +2120,7 @@
 
     applyOverlayPosition();
     syncSubtitle();
+    refreshSavedWordMarks();
   }
 
   // ==================== Observers & Video Attachment ====================

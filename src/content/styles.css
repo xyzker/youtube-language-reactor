@@ -148,6 +148,7 @@ html.ytlr-is-dragging * {
 }
 
 .ytlr-sub-en {
+  position: relative;
   color: #ffffff;
   cursor: text;
   font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
@@ -192,6 +193,17 @@ html.ytlr-is-dragging * {
   text-decoration-color: rgba(250, 204, 21, 0.75);
   text-decoration-thickness: 2px;
   text-underline-offset: 4px;
+}
+
+/* Connected underline for saved phrases: one continuous bar over every word and
+   the spaces/punctuation between them, instead of separate per-word underlines. */
+.ytlr-saved-underline {
+  position: absolute;
+  height: 2px;
+  border-radius: 1px;
+  background-color: rgba(250, 204, 21, 0.8);
+  pointer-events: none;
+  z-index: 1;
 }
 
 /* ==================== Player Control Bar Button ==================== */
@@ -750,6 +762,7 @@ html.ytlr-is-dragging * {
 }
 
 .ytlr-cue-en {
+  position: relative;
   font-family: var(--ytlr-font-family, "YouTube Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: 13.5px;
   line-height: 1.5;
