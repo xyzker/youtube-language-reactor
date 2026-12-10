@@ -4,13 +4,14 @@
  * Video ads: while YouTube's player shows an ad, mute the page video, play it at
  * 16x (Chrome's maximum) and jump to its end, and close overlay banner ads. The
  * jump fires as soon as YouTube's Skip button becomes visible (i.e. the ad turns
- * skippable), retries up to three times if the ad player ignores it, and falls
- * back to a short timer for unskippable ads. The original sound and speed come
- * back when the ad is gone. YouTube's own Skip button is deliberately NOT
- * clicked: its handler checks event.isTrusted and reports scripted clicks as an
- * abnormality (onAbnormalityDetected), so a content script's click() cannot skip
- * reliably and can feed YouTube's ad-block detection. Playback rate and
- * currentTime are media properties and carry no trust requirement.
+ * skippable), falls back to a short timer for unskippable ads, and is retried
+ * for as long as the ad is still showing if the ad player ignores it. The
+ * original sound and speed come back when the ad is gone. YouTube's own Skip
+ * button is deliberately NOT clicked: its handler checks event.isTrusted and
+ * reports scripted clicks as an abnormality (onAbnormalityDetected), so a
+ * content script's click() cannot skip reliably and can feed YouTube's
+ * ad-block detection. Playback rate and currentTime are media properties and
+ * carry no trust requirement.
  *
  * Sponsor segments: ask the background worker for SponsorBlock's "sponsor"
  * segments of the open video (hashed video ID prefix, see
@@ -35,12 +36,26 @@
   // Unskippable ads never show a Skip button, so the end jump falls back to
   // this delay after the ad (or the next ad in a row) starts.
   const AD_SEEK_AFTER_MS = 900;
+  // A seek that arrives before the ad's media source is ready is silently
+  // dropped, and mid-roll ads can take longer to buffer than pre-roll ones.
+  // Keep asking instead of giving up; this only spaces the attempts out.
+  const AD_SEEK_RETRY_MS = 500;
   const TICK_MS = 400;
   // All three implementations YouTube ships behind rollout flags.
   const AD_SKIP_BUTTON_SELECTORS = [
     '.ytp-skip-ad-button',
     '.ytp-ad-skip-button-modern',
-    '.ytp-ad-skip-button'
+    '.ytp-ad-skip-button',
+    '.ytp-ad-skip-button-container button'
+  ];
+  // Ad UI rendered only by the video-ad module. Some mid-roll and house ads
+  // show these without leaving ad-showing on the player, so they are also used
+  // as an ad signal. Banner overlays (.ytp-ad-overlay-*) are deliberately not
+  // listed: those play over the real video and must not trigger muting/seeking.
+  const AD_UI_SELECTORS = [
+    '.ytp-ad-player-overlay',
+    '.ytp-ad-player-overlay-layout',
+    '.ytp-ad-duration-remaining'
   ];
   const NOTE_MS = 2500;
   const NOTE_ID = 'ytlr-skip-note';
@@ -75,12 +90,24 @@
 
   function getPageVideo() {
     const root = getPlayer();
-    const video = root && root.querySelector('video');
-    return video || document.querySelector('video');
+    const video =
+      root &&
+      (root.querySelector('video.html5-main-video') || root.querySelector('video'));
+    return (
+      video ||
+      document.querySelector('video.html5-main-video') ||
+      document.querySelector('video')
+    );
   }
 
   function isAdShowing(root) {
-    return Boolean(root) && (root.classList.contains('ad-showing') || root.classList.contains('ad-interrupting'));
+    if (!root) return false;
+    if (root.classList.contains('ad-showing') || root.classList.contains('ad-interrupting')) {
+      return true;
+    }
+    return AD_UI_SELECTORS.concat(AD_SKIP_BUTTON_SELECTORS).some((selector) =>
+      Array.from(root.querySelectorAll(selector)).some(isElementShown)
+    );
   }
 
   function featureOn(key) {
@@ -178,30 +205,40 @@
     );
   }
 
+  function adEndTime(video) {
+    const duration = video.duration;
+    if (Number.isFinite(duration) && duration > 1) return duration;
+    // Ad metadata can report an infinite duration while the media is loading;
+    // fall back to the end of the buffered range if the player exposes one.
+    try {
+      if (video.seekable.length > 0) {
+        const end = video.seekable.end(video.seekable.length - 1);
+        if (Number.isFinite(end) && end > 1) return end;
+      }
+    } catch (_err) {
+      // Ignore a detached media element.
+    }
+    return null;
+  }
+
   function maybeSeekAdEnd(video, ad, skipReady) {
-    if (ad.seeked) return;
     // A visible Skip button means the ad is already over as far as YouTube is
     // concerned, so jump right away; unskippable ads wait for the fallback.
     if (!skipReady && Date.now() - ad.startedAt < AD_SEEK_AFTER_MS) return;
-    const duration = video.duration;
-    if (!Number.isFinite(duration) || duration <= 1) return;
+    // The ad player can silently ignore a seek that arrives before its media
+    // source is ready. Mid-roll ads can take longer to buffer than pre-roll
+    // ones, so keep asking for as long as the ad is showing instead of giving
+    // up after a few tries; a seek that does take effect ends the ad.
+    if (Date.now() - ad.lastSeekAt < AD_SEEK_RETRY_MS) return;
 
-    // The ad player can silently ignore a seek that arrives too early. Jump a
-    // few times at most, then leave the ad alone until it ends by itself.
-    if (ad.seekAttempts >= 3) {
-      ad.seeked = true;
-      return;
-    }
-    if (video.currentTime >= duration - 0.5) {
-      ad.seeked = true;
-      return;
-    }
+    const duration = adEndTime(video);
+    if (duration === null) return;
 
-    ad.seekAttempts += 1;
+    ad.lastSeekAt = Date.now();
     try {
       video.currentTime = Math.max(0, duration - 0.1);
     } catch (_err) {
-      // Seeking can fail while the ad's media source is still loading; retry next tick.
+      // Retry on the next tick.
     }
   }
 
@@ -220,8 +257,7 @@
         rate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
         muted: Boolean(video.muted),
         startedAt: Date.now(),
-        seeked: false,
-        seekAttempts: 0,
+        lastSeekAt: 0,
         signature: adSignature(video)
       };
     }
@@ -232,8 +268,7 @@
     if (signature !== ad.signature) {
       ad.signature = signature;
       ad.startedAt = Date.now();
-      ad.seeked = false;
-      ad.seekAttempts = 0;
+      ad.lastSeekAt = 0;
     }
 
     if (!video.muted) video.muted = true;
@@ -247,6 +282,20 @@
 
     closeAdBanner(root);
     maybeSeekAdEnd(video, ad, hasVisibleAdSkipButton(root));
+  }
+
+  function onRateChange(event) {
+    const video = event.target;
+    if (!(video instanceof HTMLVideoElement) || video !== getPageVideo()) return;
+    if (!featureOn('skipAds') || !isAdShowing(getPlayer())) return;
+    if (video.playbackRate === AD_PLAYBACK_RATE) return;
+    try {
+      // Some ad players reset the rate to 1 after our tick set it; put it back
+      // immediately instead of waiting for the next tick.
+      video.playbackRate = AD_PLAYBACK_RATE;
+    } catch (_err) {
+      // Retry on the next tick.
+    }
   }
 
   // ==================== SponsorBlock segments ====================
@@ -454,6 +503,7 @@
     window.addEventListener('timeupdate', onTimeUpdate, true);
     window.addEventListener('seeking', onSeeking, true);
     window.addEventListener('seeked', onSeeked, true);
+    window.addEventListener('ratechange', onRateChange, true);
     window.addEventListener('yt-navigate-finish', syncVideoId);
     window.addEventListener('popstate', syncVideoId);
 
