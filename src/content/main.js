@@ -1841,11 +1841,14 @@
     if (!cueListEl) return;
     renderBatchToken += 1;
     const token = renderBatchToken;
+    // Keep a snapshot: the batch below spans several frames, and a track switch
+    // or navigation can replace state.cues in the meantime.
+    const cues = state.cues;
 
     clearChildren(cueListEl);
-    state.cueRowElements = new Array(state.cues.length);
+    state.cueRowElements = new Array(cues.length);
 
-    if (state.cues.length === 0) {
+    if (cues.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'ytlr-cue-empty';
       empty.textContent =
@@ -1858,8 +1861,8 @@
 
     const q = state.searchQuery;
     const indices = [];
-    for (let i = 0; i < state.cues.length; i++) {
-      if (!q || state.cues[i].text.toLowerCase().includes(q)) {
+    for (let i = 0; i < cues.length; i++) {
+      if (!q || cues[i].text.toLowerCase().includes(q)) {
         indices.push(i);
       }
     }
@@ -1881,7 +1884,10 @@
       const end = Math.min(cursor + CHUNK, indices.length);
       for (; cursor < end; cursor++) {
         const idx = indices[cursor];
-        const row = createCueRowElement(state.cues[idx], idx);
+        const cue = cues[idx];
+        // Defensive: never let a stale batch throw on a missing cue.
+        if (!cue) continue;
+        const row = createCueRowElement(cue, idx);
         if (idx === state.activeCueIndex) {
           row.classList.add('ytlr-cue-active');
         }
@@ -2307,6 +2313,9 @@
     state.searchQuery = '';
     if (searchInputEl) searchInputEl.value = '';
 
+    // Cancel any partially rendered cue batch before the cue list is cleared.
+    renderSidebarCueList();
+
     updateNativeCaptionHiding();
 
     if (!newVideoId) {
@@ -2321,7 +2330,6 @@
       sidebarStatusEl.textContent = '正在加载英文字幕...';
     }
     updateTrackSelector();
-    renderSidebarCueList();
 
     const tryAttachAndRequest = (attempt) => {
       if (state.videoId !== newVideoId) return;

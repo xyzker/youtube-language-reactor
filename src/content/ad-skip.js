@@ -2,13 +2,15 @@
  * Ad & sponsor skipping (mirrors dual-sub-replay's "Ads and sponsors" feature).
  *
  * Video ads: while YouTube's player shows an ad, mute the page video, play it at
- * 4x and fast-forward it to its end once, and close overlay banner ads. The
- * original sound and speed come back when the ad is gone. YouTube's own Skip
- * button is deliberately NOT clicked: its handler checks event.isTrusted and
- * reports scripted clicks as an abnormality (onAbnormalityDetected), so a
- * content script's click() cannot skip reliably and can feed YouTube's
- * ad-block detection. Playback rate and currentTime are media properties and
- * carry no trust requirement.
+ * 16x (Chrome's maximum) and jump to its end, and close overlay banner ads. The
+ * jump fires as soon as YouTube's Skip button becomes visible (i.e. the ad turns
+ * skippable), retries up to three times if the ad player ignores it, and falls
+ * back to a short timer for unskippable ads. The original sound and speed come
+ * back when the ad is gone. YouTube's own Skip button is deliberately NOT
+ * clicked: its handler checks event.isTrusted and reports scripted clicks as an
+ * abnormality (onAbnormalityDetected), so a content script's click() cannot skip
+ * reliably and can feed YouTube's ad-block detection. Playback rate and
+ * currentTime are media properties and carry no trust requirement.
  *
  * Sponsor segments: ask the background worker for SponsorBlock's "sponsor"
  * segments of the open video (hashed video ID prefix, see
@@ -27,9 +29,19 @@
 
   const { loadSettings, mergeSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
 
-  const AD_PLAYBACK_RATE = 4;
+  // Chrome clamps playbackRate to 16x. Raising the rate makes the ad reach its
+  // end sooner and makes the Skip button appear sooner, without faking input.
+  const AD_PLAYBACK_RATE = 16;
+  // Unskippable ads never show a Skip button, so the end jump falls back to
+  // this delay after the ad (or the next ad in a row) starts.
   const AD_SEEK_AFTER_MS = 900;
   const TICK_MS = 400;
+  // All three implementations YouTube ships behind rollout flags.
+  const AD_SKIP_BUTTON_SELECTORS = [
+    '.ytp-skip-ad-button',
+    '.ytp-ad-skip-button-modern',
+    '.ytp-ad-skip-button'
+  ];
   const NOTE_MS = 2500;
   const NOTE_ID = 'ytlr-skip-note';
   const MAX_SEGMENTS = 100;
@@ -139,6 +151,7 @@
 
   function isElementShown(element) {
     if (!element || element.disabled || element.getClientRects().length === 0) return false;
+    if (element.getAttribute('aria-hidden') === 'true') return false;
     const rect = element.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return false;
     const style = window.getComputedStyle(element);
@@ -159,19 +172,36 @@
     }
   }
 
-  function maybeSeekAdEnd(video, ad) {
+  function hasVisibleAdSkipButton(root) {
+    return AD_SKIP_BUTTON_SELECTORS.some((selector) =>
+      Array.from(root.querySelectorAll(selector)).some(isElementShown)
+    );
+  }
+
+  function maybeSeekAdEnd(video, ad, skipReady) {
     if (ad.seeked) return;
-    if (Date.now() - ad.startedAt < AD_SEEK_AFTER_MS) return;
+    // A visible Skip button means the ad is already over as far as YouTube is
+    // concerned, so jump right away; unskippable ads wait for the fallback.
+    if (!skipReady && Date.now() - ad.startedAt < AD_SEEK_AFTER_MS) return;
     const duration = video.duration;
     if (!Number.isFinite(duration) || duration <= 1) return;
-    ad.seeked = true;
+
+    // The ad player can silently ignore a seek that arrives too early. Jump a
+    // few times at most, then leave the ad alone until it ends by itself.
+    if (ad.seekAttempts >= 3) {
+      ad.seeked = true;
+      return;
+    }
+    if (video.currentTime >= duration - 0.5) {
+      ad.seeked = true;
+      return;
+    }
+
+    ad.seekAttempts += 1;
     try {
-      if (video.currentTime < duration - 0.5) {
-        video.currentTime = Math.max(0, duration - 0.1);
-      }
+      video.currentTime = Math.max(0, duration - 0.1);
     } catch (_err) {
       // Seeking can fail while the ad's media source is still loading; retry next tick.
-      ad.seeked = false;
     }
   }
 
@@ -191,6 +221,7 @@
         muted: Boolean(video.muted),
         startedAt: Date.now(),
         seeked: false,
+        seekAttempts: 0,
         signature: adSignature(video)
       };
     }
@@ -202,6 +233,7 @@
       ad.signature = signature;
       ad.startedAt = Date.now();
       ad.seeked = false;
+      ad.seekAttempts = 0;
     }
 
     if (!video.muted) video.muted = true;
@@ -214,7 +246,7 @@
     }
 
     closeAdBanner(root);
-    maybeSeekAdEnd(video, ad);
+    maybeSeekAdEnd(video, ad, hasVisibleAdSkipButton(root));
   }
 
   // ==================== SponsorBlock segments ====================
