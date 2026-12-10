@@ -174,6 +174,19 @@
     return -1;
   }
 
+  // YouTube ships subtitles as tiny fragments. Merge them into full-width lines
+  // so the overlay reads like a sentence instead of a two-word stub.
+  function buildCueTimeline(cues) {
+    const cueGroup = globalThis.YTLR_CUE_GROUP;
+    if (!cueGroup || typeof cueGroup.groupCues !== 'function') return cues;
+    try {
+      return cueGroup.groupCues(cues);
+    } catch (err) {
+      console.warn('[YTLR] cue grouping failed, using raw cues:', err?.message || err);
+      return cues;
+    }
+  }
+
   // ==================== Audio Pronunciation ====================
   let speakTtsTimer = null;
   let phraseClickGuardUntil = 0;
@@ -2276,11 +2289,13 @@
       if (!isEn && state.cues.length > 0) return;
 
       console.info('[YTLR] subtitles loaded:', payload.lang, cues.length, 'cues');
-      state.cues = cues;
+      const groupedCues = buildCueTimeline(cues);
+      console.info('[YTLR] subtitles grouped:', groupedCues.length, 'lines');
+      state.cues = groupedCues;
       state.domFallbackText = '';
       state.activeCueIndex = -1;
       if (sidebarStatusEl) {
-        sidebarStatusEl.textContent = `${isEn ? 'English' : payload.lang}${payload.isAuto ? ' (自动)' : ''} · ${cues.length} 句`;
+        sidebarStatusEl.textContent = `${isEn ? 'English' : payload.lang}${payload.isAuto ? ' (自动)' : ''} · ${groupedCues.length} 句`;
       }
       updateNativeCaptionHiding();
       renderSidebarCueList();

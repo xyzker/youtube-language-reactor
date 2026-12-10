@@ -6,6 +6,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 
 - **Interactive English Subtitles on YouTube**:
   - Automatically loads English subtitles (`json3` / `vtt` / `xml` timedtext interception, direct track fetch, and live DOM fallback) across normal, theater, and fullscreen modes.
+  - Neighbouring caption fragments are merged into lines roughly three-fifths of the player width, so subtitles read as sentences instead of two-word stubs; one/two-word fragments are absorbed into their neighbours.
   - Works seamlessly across YouTube SPA navigation (`yt-navigate-finish`).
 - **Hover / Click Word Dictionary & Pronunciation**:
   - **Hover** (~135ms intent) or **Click** any word in the video subtitle overlay or transcript sidebar.
@@ -56,6 +57,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - `manifest.json` — Chrome Extension Manifest V3 configuration
 - `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge
 - `src/content/tokenizer.js` — English word/contraction/hyphenation tokenizer
+- `src/content/cue-group.js` — Merges short caption fragments into subtitle lines ~3/5 of the player width (sentence-aware, skips long pauses, absorbs 1-2 word orphans)
 - `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, and transcript sidebar
 - `src/content/ad-skip.js` — Video ad mute/fast-forward and SponsorBlock sponsor-segment skipping
 - `src/content/styles.css` — Dark-themed overlay, tooltip, sidebar, and skip-note styling

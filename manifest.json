@@ -54,6 +54,7 @@
       "js": [
         "src/shared/settings.js",
         "src/content/tokenizer.js",
+        "src/content/cue-group.js",
         "src/content/main.js"
       ],
       "run_at": "document_idle"
