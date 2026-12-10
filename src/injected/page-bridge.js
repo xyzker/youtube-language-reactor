@@ -7,6 +7,83 @@
   const BRIDGE_SOURCE = 'YTLR_BRIDGE';
   const CONTENT_SOURCE = 'YTLR_CONTENT';
 
+  // YouTube's Skip button handler checks event.isTrusted and sends scripted
+  // clicks to onAbnormalityDetected. A content script cannot produce trusted
+  // input, but the listener can be wrapped here in the MAIN world so YouTube's
+  // own handler receives a proxy whose isTrusted getter is true. Same technique
+  // as squgeim/yt-ad-autoskipper (MIT). Buttons that get a wrapped listener are
+  // marked with TRUSTED_CLICK_ATTR, so the content script only clicks those.
+  const SKIP_BUTTON_CLASSES = [
+    'ytp-skip-ad-button',
+    'ytp-ad-skip-button',
+    'ytp-ad-skip-button-modern',
+    'videoAdUiSkipButton'
+  ];
+  const TRUSTED_CLICK_ATTR = 'data-ytlr-trusted-click';
+  const origElementAddEventListener = HTMLElement.prototype.addEventListener;
+  const origElementRemoveEventListener = HTMLElement.prototype.removeEventListener;
+  const skipListenerWrappers = new WeakMap();
+
+  function isSkipButtonElement(element) {
+    if (!element || element.nodeType !== 1 || !element.classList) return false;
+    return SKIP_BUTTON_CLASSES.some((className) => element.classList.contains(className));
+  }
+
+  function trustedEventProxy(event) {
+    return new Proxy(event, {
+      get(target, prop) {
+        if (prop === 'isTrusted') return true;
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+  }
+
+  function wrapSkipListener(listener) {
+    if (typeof listener === 'function') {
+      return function wrappedSkipListener(event) {
+        return listener.call(this, trustedEventProxy(event));
+      };
+    }
+    if (listener && typeof listener.handleEvent === 'function') {
+      return {
+        handleEvent(event) {
+          return listener.handleEvent(trustedEventProxy(event));
+        }
+      };
+    }
+    return listener;
+  }
+
+  HTMLElement.prototype.addEventListener = function (type, listener, options) {
+    if (type !== 'click' || !listener || !isSkipButtonElement(this)) {
+      return origElementAddEventListener.call(this, type, listener, options);
+    }
+    let wrapped = skipListenerWrappers.get(listener);
+    if (!wrapped) {
+      wrapped = wrapSkipListener(listener);
+      skipListenerWrappers.set(listener, wrapped);
+    }
+    try {
+      this.setAttribute(TRUSTED_CLICK_ATTR, '1');
+    } catch (_err) {
+      // The marker is best effort; the wrapper is what makes the click work.
+    }
+    return origElementAddEventListener.call(this, type, wrapped, options);
+  };
+
+  HTMLElement.prototype.removeEventListener = function (type, listener, options) {
+    if (type !== 'click' || !listener || !isSkipButtonElement(this)) {
+      return origElementRemoveEventListener.call(this, type, listener, options);
+    }
+    return origElementRemoveEventListener.call(
+      this,
+      type,
+      skipListenerWrappers.get(listener) || listener,
+      options
+    );
+  };
+
   const origFetch = window.fetch;
   const origXhrOpen = XMLHttpRequest.prototype.open;
   const origXhrSend = XMLHttpRequest.prototype.send;

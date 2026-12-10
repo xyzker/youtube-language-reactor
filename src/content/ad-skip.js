@@ -6,12 +6,15 @@
  * jump fires as soon as YouTube's Skip button becomes visible (i.e. the ad turns
  * skippable), falls back to a short timer for unskippable ads, and is retried
  * for as long as the ad is still showing if the ad player ignores it. The
- * original sound and speed come back when the ad is gone. YouTube's own Skip
- * button is deliberately NOT clicked: its handler checks event.isTrusted and
- * reports scripted clicks as an abnormality (onAbnormalityDetected), so a
- * content script's click() cannot skip reliably and can feed YouTube's
- * ad-block detection. Playback rate and currentTime are media properties and
- * carry no trust requirement.
+ * original sound and speed come back when the ad is gone. The Skip button is
+ * also clicked once it is visible, but only after src/injected/page-bridge.js
+ * (MAIN world) has wrapped its click listener and marked the button: YouTube's
+ * handler checks event.isTrusted and reports scripted clicks as an abnormality
+ * (onAbnormalityDetected), while the wrapped listener presents a trusted event
+ * to that handler. This is the same technique as squgeim/yt-ad-autoskipper
+ * (MIT) and also covers image/interstitial ads, where there is no ad video to
+ * fast-forward. Unmarked buttons are never clicked. Playback rate and
+ * currentTime are media properties and carry no trust requirement.
  *
  * Sponsor segments: ask the background worker for SponsorBlock's "sponsor"
  * segments of the open video (hashed video ID prefix, see
@@ -41,13 +44,18 @@
   // Keep asking instead of giving up; this only spaces the attempts out.
   const AD_SEEK_RETRY_MS = 500;
   const TICK_MS = 400;
-  // All three implementations YouTube ships behind rollout flags.
+  // All three implementations YouTube ships behind rollout flags, plus legacy
+  // and survey variants. The MAIN-world bridge marks the buttons whose click
+  // listeners it has wrapped with TRUSTED_CLICK_ATTR; we only click those.
   const AD_SKIP_BUTTON_SELECTORS = [
     '.ytp-skip-ad-button',
     '.ytp-ad-skip-button-modern',
     '.ytp-ad-skip-button',
-    '.ytp-ad-skip-button-container button'
+    '.videoAdUiSkipButton',
+    '.ytp-ad-skip-button-container button',
+    '.ytp-ad-skip-button-slot button'
   ];
+  const TRUSTED_CLICK_ATTR = 'data-ytlr-trusted-click';
   // Ad UI rendered only by the video-ad module. Some mid-roll and house ads
   // show these without leaving ad-showing on the player, so they are also used
   // as an ad signal. Banner overlays (.ytp-ad-overlay-*) are deliberately not
@@ -205,6 +213,36 @@
     );
   }
 
+  // The bridge wraps the skip button's click listener in the MAIN world and
+  // marks the element. Clicking an unmarked button would take YouTube's
+  // scripted-click branch (onAbnormalityDetected), so only marked buttons are
+  // clicked; the rest fall back to the 16x/end-jump path above.
+  function findClickableAdSkipButton(root) {
+    return (
+      Array.from(root.querySelectorAll(`[${TRUSTED_CLICK_ATTR}="1"]`)).find(
+        isElementShown
+      ) || null
+    );
+  }
+
+  function tryClickAdSkipButton(root, ad) {
+    if (ad.clicked) return;
+    const button = findClickableAdSkipButton(root);
+    if (!button) return;
+    ad.clicked = true;
+    try {
+      button.click();
+    } catch (_err) {
+      ad.clicked = false;
+      return;
+    }
+    try {
+      showNote('已跳过广告');
+    } catch (_err) {
+      // The click is what matters; a missing player note must not retry it.
+    }
+  }
+
   function adEndTime(video) {
     const duration = video.duration;
     if (Number.isFinite(duration) && duration > 1) return duration;
@@ -225,6 +263,9 @@
     // A visible Skip button means the ad is already over as far as YouTube is
     // concerned, so jump right away; unskippable ads wait for the fallback.
     if (!skipReady && Date.now() - ad.startedAt < AD_SEEK_AFTER_MS) return;
+    // A static/interstitial ad has no ad video of its own; the page video is
+    // the paused content video, and seeking it would move the viewer's place.
+    if (video.paused) return;
     // The ad player can silently ignore a seek that arrives before its media
     // source is ready. Mid-roll ads can take longer to buffer than pre-roll
     // ones, so keep asking for as long as the ad is showing instead of giving
@@ -258,6 +299,7 @@
         muted: Boolean(video.muted),
         startedAt: Date.now(),
         lastSeekAt: 0,
+        clicked: false,
         signature: adSignature(video)
       };
     }
@@ -269,6 +311,7 @@
       ad.signature = signature;
       ad.startedAt = Date.now();
       ad.lastSeekAt = 0;
+      ad.clicked = false;
     }
 
     if (!video.muted) video.muted = true;
@@ -281,6 +324,7 @@
     }
 
     closeAdBanner(root);
+    tryClickAdSkipButton(root, ad);
     maybeSeekAdEnd(video, ad, hasVisibleAdSkipButton(root));
   }
 
