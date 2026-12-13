@@ -6,9 +6,13 @@
   // each fragment on its own leaves a narrow subtitle box that fills a small
   // part of the player. This module merges neighbouring cues into longer,
   // readable lines while keeping sentence boundaries and silences intact.
+  //
+  // Japanese needs its own numbers and joins: no spaces between words, roughly
+  // two characters per English word, and 「。！？」 sentence endings.
   const DEFAULTS = Object.freeze({
     minChars: 26, // a line shorter than this keeps absorbing neighbours
     targetChars: 56, // once reached, a sentence end is a good place to stop
+    sentenceStopChars: 56, // stop merging once this long and the sentence ended
     softMaxChars: 68, // normal upper bound while a sentence is still running
     hardMaxChars: 82, // absolute cap when a short line has to be rescued
     maxGapMs: 900, // merge across silences up to this long
@@ -17,7 +21,24 @@
     minWords: 3
   });
 
+  const LANG_DEFAULTS = Object.freeze({
+    en: {},
+    // Japanese packs a whole sentence into ~20 characters, so the limits are
+    // smaller and a finished sentence (。) is a hard line break. These are
+    // still roughly three-fifths of the player width.
+    ja: Object.freeze({
+      minChars: 10,
+      targetChars: 28,
+      sentenceStopChars: 14,
+      softMaxChars: 34,
+      hardMaxChars: 46,
+      minWords: 3
+    })
+  });
+
   const SENTENCE_BREAK_RE = /[.!?…]+["'”’)\]]*(?=\s+|$)/g;
+  const JA_SENTENCE_BREAK_RE = /[。．！？!?…]+[」』）】”’"']*/g;
+  const JA_CLAUSE_BREAK_RE = /[、，,]/;
   const ABBREVIATIONS = new Set([
     'mr',
     'mrs',
@@ -38,19 +59,32 @@
     'dept'
   ]);
 
+  function normalizeLang(lang) {
+    return lang === 'ja' ? 'ja' : 'en';
+  }
+
   function normalizeSpace(text) {
     return String(text || '')
       .replace(/\s+/g, ' ')
       .trim();
   }
 
-  function countWords(text) {
-    const matches = String(text || '').match(/[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/g);
+  function countWords(text, lang) {
+    const str = String(text || '');
+    if (normalizeLang(lang) === 'ja') {
+      const ja = global.YTLR_JA;
+      return ja ? ja.countWords(str) : str.trim().length > 0 ? 1 : 0;
+    }
+    const matches = str.match(/[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/g);
     return matches ? matches.length : 0;
   }
 
-  function endsSentence(text) {
-    return /[.!?…]["'”’)\]]*$/.test(String(text || '').trim());
+  function endsSentence(text, lang) {
+    const str = String(text || '').trim();
+    if (normalizeLang(lang) === 'ja') {
+      return /[。．！？!?…][」』）】”’"']*$/.test(str);
+    }
+    return /[.!?…]["'”’)\]]*$/.test(str);
   }
 
   function isAbbreviation(token) {
@@ -80,10 +114,33 @@
     return true;
   }
 
+  // Japanese has no spaces, so a long sentence is chunked by character budget,
+  // preferring to stop right after a clause mark (、) or a particle boundary.
+  function chunkJapanese(part, softMaxChars) {
+    if (part.length <= softMaxChars) return [part];
+    const pieces = [];
+    let rest = part;
+    while (rest.length > softMaxChars) {
+      let cut = -1;
+      for (let i = softMaxChars; i >= Math.max(1, Math.floor(softMaxChars * 0.45)); i -= 1) {
+        if (JA_CLAUSE_BREAK_RE.test(rest[i - 1])) {
+          cut = i;
+          break;
+        }
+      }
+      if (cut < 0) cut = softMaxChars;
+      pieces.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) pieces.push(rest);
+    return pieces;
+  }
+
   // Splits one cue into sentence-sized units, distributing the cue's time over
   // the pieces proportionally. A single sentence that is still too long is
   // chunked at word boundaries so the overlay never needs more than two lines.
-  function splitCueIntoUnits(cue, softMaxChars) {
+  function splitCueIntoUnits(cue, softMaxChars, lang) {
+    const langId = normalizeLang(lang);
     const text = normalizeSpace(cue.text);
     if (!text) return [];
 
@@ -92,10 +149,13 @@
 
     const parts = [];
     let cursor = 0;
-    const re = new RegExp(SENTENCE_BREAK_RE.source, 'g');
+    const re = new RegExp(
+      langId === 'ja' ? JA_SENTENCE_BREAK_RE.source : SENTENCE_BREAK_RE.source,
+      'g'
+    );
     let match;
     while ((match = re.exec(text)) !== null) {
-      if (!isSentenceBoundary(text, match)) continue;
+      if (langId !== 'ja' && !isSentenceBoundary(text, match)) continue;
       const end = match.index + match[0].length;
       const part = text.slice(cursor, end).trim();
       if (part) parts.push(part);
@@ -109,6 +169,10 @@
     for (const part of parts) {
       if (part.length <= softMaxChars) {
         pieces.push(part);
+        continue;
+      }
+      if (langId === 'ja') {
+        pieces.push(...chunkJapanese(part, softMaxChars));
         continue;
       }
       // Balance the chunks instead of filling each one to the brim, so a long
@@ -153,11 +217,21 @@
   // Joins two cue texts, trimming a repeated head/tail. Rolling ASR captions
   // repeat the previous line inside the next cue, so naive concatenation would
   // duplicate words.
-  function mergeText(a, b) {
+  function mergeText(a, b, lang) {
     const left = normalizeSpace(a);
     const right = normalizeSpace(b);
     if (!left) return right;
     if (!right) return left;
+
+    if (normalizeLang(lang) === 'ja') {
+      const maxOverlap = Math.min(left.length, right.length, 14);
+      for (let k = maxOverlap; k > 0; k--) {
+        if (left.slice(-k) === right.slice(0, k)) {
+          return normalizeSpace(left + right.slice(k));
+        }
+      }
+      return normalizeSpace(left + right);
+    }
 
     const leftWords = left.split(' ');
     const rightWords = right.split(' ');
@@ -172,8 +246,8 @@
     return normalizeSpace(`${left} ${right}`);
   }
 
-  function isOrphan(group, opts) {
-    return countWords(group.text) <= 2 || group.text.length < opts.minChars;
+  function isOrphan(group, opts, lang) {
+    return countWords(group.text, lang) <= 2 || group.text.length < opts.minChars;
   }
 
   // Speaker-change markers (">>") and sound tags ("[Music]", "♪") carry no
@@ -184,7 +258,11 @@
 
   function isSoundTagOnly(text) {
     const trimmed = normalizeSpace(text);
-    return /^\[[\s\S]*\]$/.test(trimmed) || /^[♪♫][♪♫\s]*$/.test(trimmed);
+    return (
+      /^\[[\s\S]*\]$/.test(trimmed) ||
+      /^[（(【][\s\S]*[）)】]$/.test(trimmed) ||
+      /^[♪♫][♪♫\s]*$/.test(trimmed)
+    );
   }
 
   function isDecorationOnly(text) {
@@ -200,7 +278,8 @@
   }
 
   function groupCues(rawCues, options) {
-    const opts = Object.assign({}, DEFAULTS, options || {});
+    const lang = normalizeLang(options?.lang);
+    const opts = Object.assign({}, DEFAULTS, LANG_DEFAULTS[lang], options || {});
     const input = Array.isArray(rawCues) ? rawCues : [];
 
     const units = [];
@@ -213,7 +292,7 @@
         endMs: Math.max(startMs + 200, Math.round(rawEnd)),
         text: cue.text
       };
-      units.push(...splitCueIntoUnits(clipped, opts.softMaxChars));
+      units.push(...splitCueIntoUnits(clipped, opts.softMaxChars, lang));
     }
 
     if (units.length === 0) return [];
@@ -234,11 +313,11 @@
       const span = Math.max(current.endMs, unit.endMs) - current.startMs;
       // Measure the text after trimming a repeated rolling-caption head so an
       // overlapping ASR cue still merges into the line that already contains it.
-      const mergedText = mergeText(current.text, unit.text);
+      const mergedText = mergeText(current.text, unit.text, lang);
       const joinedLength = mergedText.length;
-      const complete = endsSentence(current.text);
+      const complete = endsSentence(current.text, lang);
       const tooShort =
-        current.text.length < opts.minChars || countWords(current.text) < opts.minWords;
+        current.text.length < opts.minChars || countWords(current.text, lang) < opts.minWords;
 
       let take = false;
       if (gap <= opts.maxGapMs && span <= opts.maxSpanMs) {
@@ -246,7 +325,7 @@
           // Keep "[Music]"-style tags on their own line and place a speaker
           // change marker at the start of the next line, not the end of this one.
           take = false;
-        } else if (complete && current.text.length >= opts.targetChars) {
+        } else if (complete && current.text.length >= opts.sentenceStopChars) {
           // A full-length sentence is a natural line ending.
           take = false;
         } else if (joinedLength <= opts.softMaxChars) {
@@ -272,7 +351,7 @@
     const result = [];
     for (let i = 0; i < groups.length; i++) {
       const group = groups[i];
-      if (groups.length === 1 || !isOrphan(group, opts) || isDecorationOnly(group.text)) {
+      if (groups.length === 1 || !isOrphan(group, opts, lang) || isDecorationOnly(group.text)) {
         result.push(group);
         continue;
       }
@@ -282,21 +361,21 @@
       const prevGap = prev ? group.startMs - prev.endMs : Infinity;
       const nextGap = next ? next.startMs - group.endMs : Infinity;
       const prevFits = prev
-        ? prev.text.length + 1 + group.text.length <= opts.hardMaxChars &&
+        ? prev.text.length + group.text.length <= opts.hardMaxChars &&
           group.endMs - prev.startMs <= opts.maxSpanMs
         : false;
       const nextFits = next
-        ? next.text.length + 1 + group.text.length <= opts.hardMaxChars &&
+        ? next.text.length + group.text.length <= opts.hardMaxChars &&
           next.endMs - group.startMs <= opts.maxSpanMs
         : false;
       const canJoinPrev = prevFits && prevGap <= opts.orphanGapMs;
       const canJoinNext = nextFits && nextGap <= opts.orphanGapMs;
 
       if (canJoinPrev && (!canJoinNext || prev.text.length <= next.text.length)) {
-        prev.text = mergeText(prev.text, group.text);
+        prev.text = mergeText(prev.text, group.text, lang);
         prev.endMs = Math.max(prev.endMs, group.endMs);
       } else if (canJoinNext) {
-        group.text = mergeText(group.text, next.text);
+        group.text = mergeText(group.text, next.text, lang);
         group.endMs = Math.max(group.endMs, next.endMs);
         result.push(group);
         i++;
@@ -319,6 +398,7 @@
 
   global.YTLR_CUE_GROUP = {
     DEFAULTS,
+    LANG_DEFAULTS,
     groupCues,
     mergeText,
     splitCueIntoUnits,

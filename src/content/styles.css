@@ -171,6 +171,26 @@ html.ytlr-is-dragging * {
   text-wrap: balance;
 }
 
+/* Japanese subtitles: no word spacing, taller line box, and the kana glyphs
+   read better slightly larger than Latin at the same nominal size. */
+.ytlr-lang-ja .ytlr-sub-en {
+  letter-spacing: 0;
+  line-height: 1.55;
+  font-size: calc(var(--ytlr-font-size, 24px) * 1.02);
+  font-weight: 500;
+  padding: 0 0.1em;
+}
+
+.ytlr-lang-ja .ytlr-word {
+  padding: 0 1px;
+  margin: 0;
+}
+
+.ytlr-lang-ja .ytlr-cue-en {
+  line-height: 1.7;
+  letter-spacing: 0;
+}
+
 .ytlr-sub-cn.ytlr-hidden {
   display: none;
 }

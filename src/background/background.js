@@ -1,4 +1,10 @@
-import { buildYoudaoVoiceUrl, lookupPhrase, lookupWord, translateSubtitleLine } from './dictionary-service.js';
+import {
+  buildYoudaoJaVoiceUrl,
+  buildYoudaoVoiceUrl,
+  lookupPhrase,
+  lookupWord,
+  translateSubtitleLine
+} from './dictionary-service.js';
 import { fetchSponsorSegments } from './sponsor-service.js';
 
 const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
@@ -24,7 +30,7 @@ async function ensureOffscreenDocument() {
         .createDocument({
           url: OFFSCREEN_PATH,
           reasons: ['AUDIO_PLAYBACK'],
-          justification: 'Pronounce English words cleanly without page CSP restrictions.'
+          justification: 'Pronounce subtitle words cleanly without page CSP restrictions.'
         })
         .catch((err) => {
           // If document already exists on older Chrome without getContexts
@@ -49,13 +55,16 @@ async function handlePlayWordAudio(msg) {
   const ready = await ensureOffscreenDocument();
   if (!ready) return { ok: false };
 
-  const word = String(msg.word || '').trim().toLowerCase();
+  const isJa = msg.lang === 'ja';
+  const word = isJa
+    ? String(msg.word || '').trim()
+    : String(msg.word || '').trim().toLowerCase();
   const accent = msg.accent === 'uk' ? 'uk' : 'us';
   const urls = [];
   if (msg.audioUrl) urls.push(msg.audioUrl);
   if (word) {
-    const youdaoUrl = buildYoudaoVoiceUrl(word, accent);
-    if (!urls.includes(youdaoUrl)) urls.push(youdaoUrl);
+    const dictUrl = isJa ? buildYoudaoJaVoiceUrl(word) : buildYoudaoVoiceUrl(word, accent);
+    if (dictUrl && !urls.includes(dictUrl)) urls.push(dictUrl);
   }
   if (urls.length === 0) return { ok: false };
 
@@ -108,21 +117,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || msg.target === 'offscreen') return false;
 
   if (msg.type === 'LOOKUP_WORD') {
-    lookupWord(msg.word, msg.accent || 'us')
+    lookupWord(msg.word, msg.accent || 'us', msg.lang === 'ja' ? 'ja' : 'en')
       .then((entry) => sendResponse({ ok: Boolean(entry), entry }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Lookup failed' }));
     return true;
   }
 
   if (msg.type === 'LOOKUP_PHRASE') {
-    lookupPhrase(msg.text, msg.accent || 'us')
+    lookupPhrase(msg.text, msg.accent || 'us', msg.lang === 'ja' ? 'ja' : 'en')
       .then((entry) => sendResponse({ ok: Boolean(entry), entry }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Phrase lookup failed' }));
     return true;
   }
 
   if (msg.type === 'TRANSLATE_LINE') {
-    translateSubtitleLine(msg.text)
+    translateSubtitleLine(msg.text, msg.lang === 'ja' ? 'ja' : 'en')
       .then((translation) => sendResponse({ ok: Boolean(translation), translation }))
       .catch(() => sendResponse({ ok: false, translation: '' }));
     return true;

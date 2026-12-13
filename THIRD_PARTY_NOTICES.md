@@ -1,5 +1,23 @@
 # Third-party notices
 
+## Dictionary & translation data sources
+
+Word meanings, readings, pronunciation audio and example sentences are fetched on
+demand from third-party public endpoints; only the hovered word or the single
+subtitle line being translated is sent.
+
+- 有道词典 / Youdao (`dict.youdao.com`): English-Chinese (`ec`) and
+  Japanese-Chinese (`jc`) dictionary entries, the `suggest` headword index, and
+  word pronunciation audio. Dictionary content © 网易有道.
+- Google Translate (`translate.googleapis.com`, unofficial `gtx` endpoint) is
+  used as a translation fallback and for bilingual subtitle line translation.
+- MyMemory (`api.mymemory.translated.net`) is a secondary translation fallback.
+- Free Dictionary API (`api.dictionaryapi.dev`) supplies English phonetics and
+example sentences.
+
+None of this content is redistributed with the extension; results are cached in
+`chrome.storage.local` on the user's machine only.
+
 ## SponsorBlock
 
 Sponsor segment data is provided by the SponsorBlock community database

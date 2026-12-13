@@ -1,14 +1,22 @@
 import { CONTRACTION_MAP, getWordCandidates } from './lemmatizer.js';
 import { MINI_DICT } from './mini-dict.js';
+import '../shared/ja-lang.js';
+
+// Set up by src/shared/ja-lang.js. Used for Japanese de-inflection so an
+// inflected subtitle word (食べました) can be looked up by its dictionary form.
+const JA_LANG = globalThis.YTLR_JA || null;
 
 const CACHE_STORAGE_KEY = 'ytlr_dict_cache';
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const MAX_STORED_ENTRIES = 1000;
 const MAX_EXAMPLES = 2;
 const FETCH_TIMEOUT_MS = 3500;
 const PHRASE_CACHE_PREFIX = 'phrase:';
+const JA_WORD_CACHE_PREFIX = 'ja:';
+const JA_PHRASE_CACHE_PREFIX = 'ja-phrase:';
 const MAX_PHRASE_CHARS = 300;
 const MAX_PHRASE_TERMS_PER_GROUP = 8;
+const MAX_JA_DEINFLECT_CANDIDATES = 3;
 const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
 
 const POS_TAG_SOURCE =
@@ -440,9 +448,10 @@ async function fetchDictionaryApi(word, timeoutMs = FETCH_TIMEOUT_MS) {
   };
 }
 
-async function fetchGoogleDict(text, isSingleWord = true) {
+async function fetchGoogleDict(text, isSingleWord = true, lang = 'en') {
+  const sl = lang === 'ja' ? 'ja' : 'en';
   if (!isSingleWord) {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(text)}`;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=zh-CN&dt=t&q=${encodeURIComponent(text)}`;
     const json = await fetchJsonWithTimeout(url);
     if (!Array.isArray(json)) return null;
 
@@ -456,7 +465,7 @@ async function fetchGoogleDict(text, isSingleWord = true) {
     return translation ? { translation, chineseMeanings: [], examples: [] } : null;
   }
 
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dj=1&dt=t&dt=bd&dt=ex&q=${encodeURIComponent(text)}`;
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=zh-CN&dj=1&dt=t&dt=bd&dt=ex&q=${encodeURIComponent(text)}`;
   const json = await fetchJsonWithTimeout(url);
   if (!json || typeof json !== 'object') return null;
 
@@ -506,11 +515,14 @@ async function fetchGoogleDict(text, isSingleWord = true) {
   };
 }
 
-async function fetchMyMemory(text) {
-  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|zh-CN`;
+async function fetchMyMemory(text, lang = 'en') {
+  const langpair = lang === 'ja' ? 'ja|zh-CN' : 'en|zh-CN';
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${langpair}`;
   const json = await fetchJsonWithTimeout(url);
   const translated = json?.responseData?.translatedText;
   if (!translated || typeof translated !== 'string') return '';
+  // MyMemory reports quota exhaustion inside the payload with a 200 status.
+  if (/MYMEMORY WARNING/i.test(translated)) return '';
   if (translated.toLowerCase() === text.toLowerCase()) return '';
   return translated.trim();
 }
@@ -563,7 +575,365 @@ export function buildYoudaoVoiceUrl(word, accent = 'us') {
   return `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&type=${type}`;
 }
 
-export async function lookupWord(rawWord, accent = 'us') {
+// Youdao's Japanese voice endpoint takes the kana reading (or any Japanese text)
+// with le=jap instead of the English type= parameter.
+export function buildYoudaoJaVoiceUrl(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(clean)}&le=jap`;
+}
+
+// ==================== Japanese lookups (日 → 中) ====================
+const JA_PITCH_RE = /[\u2460-\u24EA]/g;
+const JA_KANA_RE = /[\u3040-\u30FF]/;
+
+function normalizeJaText(raw) {
+  if (JA_LANG) return JA_LANG.normalizePhrase(raw);
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanJaReading(raw) {
+  const s = String(raw || '')
+    .replace(/[·・]/g, '')
+    .replace(JA_PITCH_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  const first = s.split(' ')[0] || '';
+  // A "reading" written with kanji is just the headword again.
+  return JA_KANA_RE.test(first) ? first : '';
+}
+
+// jc tr entries wrap their text in {l:{i:[...]}} and sometimes nest exam
+// objects. Collect the strings and skip everything that is example markup.
+function collectJcStrings(node, out = []) {
+  if (node == null) return out;
+  if (typeof node === 'string') {
+    // Some jc meanings embed markup such as [学生時代(じだい)<sup>⑤</sup>].
+    const text = stripHtmlTags(node);
+    if (text) out.push(text);
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectJcStrings(item, out);
+    return out;
+  }
+  if (typeof node === 'object') {
+    if (typeof node['#text'] === 'string') {
+      const text = stripHtmlTags(node['#text']);
+      if (text) out.push(text);
+      return out;
+    }
+    if (node.l) return collectJcStrings(node.l, out);
+    if (node.i) return collectJcStrings(node.i, out);
+  }
+  return out;
+}
+
+function readJcValue(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node.trim();
+  if (typeof node.i === 'string') return node.i.trim();
+  if (Array.isArray(node.i)) {
+    const joined = node.i.filter((part) => typeof part === 'string').join('');
+    if (joined) return joined.trim();
+  }
+  if (node.l) return readJcValue(node.l);
+  return '';
+}
+
+async function fetchYoudaoJa(word) {
+  if (!word) return null;
+  const dicts = encodeURIComponent(
+    JSON.stringify({ count: 12, dicts: [['jc', 'blng_sents_part', 'simple']] })
+  );
+  const url = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(word)}&le=jap&jsonversion=2&client=mobile&dicts=${dicts}`;
+  const json = await fetchJsonWithTimeout(url);
+  if (!json || typeof json !== 'object') return null;
+
+  const allWords = Array.isArray(json?.jc?.word) ? json.jc.word.filter(Boolean) : [];
+  // かく has entries for 書く / 描く / 欠く / 掻く; only take the ones whose
+  // headword is actually the requested word (exact first, then "書く·描く").
+  const exactWords = allWords.filter((item) => String(item?.origin || '').trim() === word);
+  const relatedWords = allWords.filter(
+    (item) => String(item?.origin || '').includes(word) && !exactWords.includes(item)
+  );
+  const jcWords = exactWords.length > 0 || relatedWords.length > 0
+    ? exactWords.concat(relatedWords)
+    : allWords.slice(0, 1);
+  const jcWord = jcWords[0] || null;
+  const simpleWord = Array.isArray(json?.simple?.word) ? json.simple.word[0] : null;
+
+  const groups = [];
+  for (const entryWord of jcWords) {
+    const trs = Array.isArray(entryWord?.trs) ? entryWord.trs : [];
+    for (const trGroup of trs) {
+      const pos = typeof trGroup?.pos === 'string' ? trGroup.pos.trim() : '';
+      const meanings = [];
+      const trList = Array.isArray(trGroup?.tr) ? trGroup.tr : [];
+      for (const trItem of trList) {
+        for (const text of collectJcStrings(trItem?.l)) {
+          if (!meanings.includes(text)) meanings.push(text);
+        }
+      }
+      if (meanings.length > 0) groups.push({ pos, meanings });
+    }
+  }
+
+  let reading = cleanJaReading(readJcValue(jcWord?.['return-phrase']));
+  if (!reading) reading = cleanJaReading(readJcValue(simpleWord?.['return-phrase']));
+  if (!reading) {
+    const speech = jcWord?.speech || simpleWord?.speech || '';
+    if (speech) {
+      try {
+        reading = cleanJaReading(decodeURIComponent(String(speech).split('&')[0]));
+      } catch (_err) {}
+    }
+  }
+  if (!reading && JA_KANA_RE.test(word) && !/[\u4E00-\u9FFF]/.test(word)) reading = word;
+
+  return {
+    word,
+    matchedWord: readJcValue(jcWord?.['return-phrase']) || word,
+    reading,
+    chineseMeanings: mergeMeaningGroups(groups),
+    examples: extractYoudaoExamples(json),
+    // For kana-only queries such as する the jc list is only homophone kanji
+    // verbs (掏る / 刷る / 擦る); the suggest index has the real entry.
+    originMatched:
+      exactWords.length > 0 ||
+      relatedWords.length > 0 ||
+      !(JA_LANG ? JA_LANG.isKanaOnly(word) : false)
+  };
+}
+
+// The suggest endpoint covers headwords the jc dictionary is missing (行く, 寝る,
+// 座る, 帰る…) and also supplies a kana reading plus a learner-friendly POS.
+async function fetchYoudaoSuggest(word) {
+  if (!word) return null;
+  const url = `https://dict.youdao.com/suggest?num=5&ver=3.0&doctype=json&cache=false&le=jap&q=${encodeURIComponent(word)}`;
+  const json = await fetchJsonWithTimeout(url);
+  const entries = Array.isArray(json?.data?.entries) ? json.data.entries : [];
+  const exact = entries.find((entry) => String(entry?.entry || '').trim() === word);
+  if (!exact) return null;
+
+  const show = String(exact.show || '');
+  const pipe = show.indexOf('|');
+  const reading = pipe >= 0 ? cleanJaReading(show.slice(pipe + 1)) : '';
+
+  const explain = String(exact.explain || '').trim();
+  if (!explain) return null;
+
+  const posMatch = explain.match(/^【([^】]+)】\s*([\s\S]*)$/);
+  const pos = posMatch ? posMatch[1].trim() : '';
+  const body = posMatch ? posMatch[2] : explain;
+  const meanings = body
+    .split(/[。；;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+
+  if (meanings.length === 0) return null;
+  return {
+    word,
+    reading,
+    chineseMeanings: [{ pos, meanings }],
+    examples: []
+  };
+}
+
+export async function lookupJapaneseWord(rawWord, accent = 'us') {
+  const word = normalizeJaText(rawWord);
+  if (!word || word.length > MAX_PHRASE_CHARS) return null;
+
+  const cacheKey = `${JA_WORD_CACHE_PREFIX}${word}`;
+  const cached = await readPhraseCache(cacheKey, accent);
+  if (cached) return cached;
+
+  // Particles and polite/auxiliary forms: a real dictionary only has homographs
+  // for them (は -> 刃, と -> 戸), so answer from the built-in grammar glossary.
+  const glossary = JA_LANG?.lookupGlossary?.(word) || null;
+  if (glossary) {
+    const meaningGroups = [{ pos: glossary.pos, meanings: glossary.meanings }];
+    const entry = {
+      v: CACHE_VERSION,
+      lang: 'ja',
+      word,
+      isPhrase: false,
+      wordCount: 1,
+      lemma: '',
+      contractionNote: '',
+      reading: '',
+      phoneticUs: '',
+      phoneticUk: '',
+      audioUs: buildYoudaoJaVoiceUrl(word),
+      audioUk: buildYoudaoJaVoiceUrl(word),
+      chineseMeanings: meaningGroups,
+      chineseSummary: formatChineseSummary(meaningGroups, ''),
+      examples: [],
+      source: 'ja-grammar'
+    };
+    await saveToCache(cacheKey, entry);
+    return attachPreferredAccent(entry, accent, 'ja-grammar');
+  }
+
+  const primary = await fetchYoudaoJa(word);
+  let chineseMeanings = primary?.chineseMeanings || [];
+  if (chineseMeanings.length > 0 && primary && primary.originMatched === false) {
+    // Kana-only query that only matched homograph kanji entries: not trustworthy.
+    chineseMeanings = [];
+  }
+  let reading = primary?.reading || '';
+  let examples = primary?.examples || [];
+  let lemma = '';
+
+  // Inflected subtitle words: ask for the dictionary form candidates in
+  // parallel, then keep the first one Youdao actually knows. The suggest
+  // endpoint is a second chance because the jc dictionary has gaps (行く, 寝る…).
+  if (chineseMeanings.length === 0) {
+    const candidates = (JA_LANG ? JA_LANG.deinflect(word) : [])
+      .filter((candidate) => candidate && candidate !== word)
+      .slice(0, MAX_JA_DEINFLECT_CANDIDATES);
+
+    const [suggestRes, ...candidateResults] = await Promise.all([
+      fetchYoudaoSuggest(word),
+      ...candidates.map((candidate) => fetchYoudaoJa(candidate))
+    ]);
+
+    // A dictionary entry for the base form teaches more than Youdao's machine
+    // generated "…的ます形进行式" notes, so the base form wins. Single kana
+    // candidates are rule leftovers (し -> す), never the real base form.
+    const hits = candidateResults
+      .map((res, index) => ({ res, index }))
+      .filter(
+        (hit) =>
+          hit.res?.chineseMeanings?.length &&
+          hit.res.originMatched !== false &&
+          candidates[hit.index].length > 1
+      )
+      .sort((a, b) => candidates[a.index].length - candidates[b.index].length);
+
+    if (hits.length > 0) {
+      const { res: hit, index } = hits[0];
+      lemma = candidates[index];
+      chineseMeanings = hit.chineseMeanings;
+      reading = hit.reading || reading;
+      if (examples.length === 0) examples = hit.examples || [];
+    }
+
+    // 寝ています / 座っています: the jc dictionary has no entry, so try the base
+    // form through the suggest index before falling back to the surface form.
+    if (chineseMeanings.length === 0 && candidates.length > 0) {
+      const pool = candidates.filter((candidate) => candidate.length > 1).slice(0, 3);
+      const suggestResults = await Promise.all(pool.map((candidate) => fetchYoudaoSuggest(candidate)));
+      const hitIndex = suggestResults.findIndex((res) => res?.chineseMeanings?.length);
+      if (hitIndex >= 0) {
+        lemma = pool[hitIndex];
+        chineseMeanings = suggestResults[hitIndex].chineseMeanings;
+        reading = suggestResults[hitIndex].reading || reading;
+      }
+    }
+
+    if (chineseMeanings.length === 0 && suggestRes?.chineseMeanings?.length) {
+      chineseMeanings = suggestRes.chineseMeanings;
+      reading = reading || suggestRes.reading;
+    }
+  }
+
+  if (chineseMeanings.length === 0) {
+    const google = await fetchGoogleDict(word, true, 'ja');
+    const translation = google?.translation || (await fetchMyMemory(word, 'ja'));
+    if (translation && translation.toLowerCase() !== word.toLowerCase()) {
+      chineseMeanings = [{ pos: '释义', meanings: [translation] }];
+    }
+  }
+
+  if (chineseMeanings.length === 0) return null;
+
+  const audioUrl = buildYoudaoJaVoiceUrl(reading || word);
+  const entry = {
+    v: CACHE_VERSION,
+    lang: 'ja',
+    word,
+    isPhrase: false,
+    wordCount: 1,
+    lemma: lemma && lemma !== word ? lemma : '',
+    contractionNote: '',
+    reading,
+    phoneticUs: reading,
+    phoneticUk: reading,
+    audioUs: audioUrl,
+    audioUk: audioUrl,
+    chineseMeanings,
+    chineseSummary: formatChineseSummary(chineseMeanings, ''),
+    examples: Array.isArray(examples) ? examples.slice(0, MAX_EXAMPLES) : [],
+    source: 'ja'
+  };
+
+  await saveToCache(cacheKey, entry);
+  return attachPreferredAccent(entry, accent, 'ja');
+}
+
+export async function lookupJapanesePhrase(rawText, accent = 'us') {
+  const text = normalizeJaText(rawText);
+  if (!text || text.length > MAX_PHRASE_CHARS) return null;
+
+  const wordCount = JA_LANG ? JA_LANG.countWords(text) : 1;
+  if (wordCount < 2) return lookupJapaneseWord(text, accent);
+
+  const cacheKey = `${JA_PHRASE_CACHE_PREFIX}${text}`;
+  const cached = await readPhraseCache(cacheKey, accent);
+  if (cached) return cached;
+
+  const [primary, google] = await Promise.all([
+    fetchYoudaoJa(text),
+    fetchGoogleDict(text, true, 'ja')
+  ]);
+
+  let translation = google?.translation || '';
+  if (!translation) translation = await fetchMyMemory(text, 'ja');
+  if (translation && translation.toLowerCase() === text.toLowerCase()) translation = '';
+
+  const groups = [];
+  if (translation) groups.push({ pos: '释义', meanings: [translation] });
+  if (primary?.chineseMeanings?.length) {
+    for (const group of primary.chineseMeanings) {
+      groups.push({ pos: group.pos || '短语', meanings: group.meanings });
+    }
+  }
+
+  const chineseMeanings = mergeMeaningGroups(groups);
+  if (chineseMeanings.length === 0) return null;
+
+  const audioUrl = buildYoudaoJaVoiceUrl(text);
+  const entry = {
+    v: CACHE_VERSION,
+    lang: 'ja',
+    word: text,
+    isPhrase: true,
+    wordCount,
+    lemma: '',
+    contractionNote: '',
+    reading: '',
+    phoneticUs: '',
+    phoneticUk: '',
+    audioUs: audioUrl,
+    audioUk: audioUrl,
+    chineseMeanings,
+    chineseSummary: formatChineseSummary(chineseMeanings, translation),
+    examples: primary?.examples ? primary.examples.slice(0, MAX_EXAMPLES) : [],
+    source: 'ja-phrase'
+  };
+
+  await saveToCache(cacheKey, entry);
+  return attachPreferredAccent(entry, accent, 'ja-phrase');
+}
+
+export async function lookupWord(rawWord, accent = 'us', lang = 'en') {
+  if (lang === 'ja') return lookupJapaneseWord(rawWord, accent);
   const clean = String(rawWord || '')
     .replace(/’/g, "'")
     .trim()
@@ -823,7 +1193,9 @@ async function readPhraseCache(cacheKey, accent) {
   return null;
 }
 
-export async function lookupPhrase(rawText, accent = 'us') {
+export async function lookupPhrase(rawText, accent = 'us', lang = 'en') {
+  if (lang === 'ja') return lookupJapanesePhrase(rawText, accent);
+
   const clean = normalizePhraseText(rawText);
   const wordCount = countPhraseWords(clean);
 
@@ -891,24 +1263,26 @@ function attachPreferredAccent(entry, accent, sourceOverride) {
   };
 }
 
-export async function translateSubtitleLine(text) {
+export async function translateSubtitleLine(text, lang = 'en') {
+  const langId = lang === 'ja' ? 'ja' : 'en';
   const clean = String(text || '').trim();
   if (!clean) return '';
-  if (memLineCache.has(clean)) {
-    return memLineCache.get(clean);
+  const cacheKey = `${langId}::${clean}`;
+  if (memLineCache.has(cacheKey)) {
+    return memLineCache.get(cacheKey);
   }
 
-  const googleRes = await fetchGoogleDict(clean, false);
+  const googleRes = await fetchGoogleDict(clean, false, langId);
   let translated = googleRes?.translation || '';
   if (!translated) {
-    translated = await fetchMyMemory(clean);
+    translated = await fetchMyMemory(clean, langId);
   }
   if (translated) {
     if (memLineCache.size > 500) {
       const firstKey = memLineCache.keys().next().value;
       memLineCache.delete(firstKey);
     }
-    memLineCache.set(clean, translated);
+    memLineCache.set(cacheKey, translated);
   }
   return translated;
 }

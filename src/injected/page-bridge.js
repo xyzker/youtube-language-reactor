@@ -339,24 +339,27 @@
     };
   }
 
-  function isEnglishTrack(track) {
-    const lang = (track?.languageCode || '').toLowerCase();
-    return lang === 'en' || lang.startsWith('en-');
+  function isLangTrack(track, lang) {
+    const code = (track?.languageCode || '').toLowerCase();
+    const target = lang === 'ja' ? 'ja' : 'en';
+    if (!code) return false;
+    return code === target || code.startsWith(`${target}-`) || code.startsWith(`${target}_`);
   }
 
-  function scoreEnglishTrack(track) {
-    if (!track || !isEnglishTrack(track)) return -1;
-    const lang = track.languageCode.toLowerCase();
+  function scoreLangTrack(track, lang) {
+    if (!track || !isLangTrack(track, lang)) return -1;
+    const code = track.languageCode.toLowerCase();
+    const target = lang === 'ja' ? 'ja' : 'en';
     let score = 0;
     if (!track.isAuto) score += 100;
-    if (lang === 'en') score += 40;
-    else if (lang === 'en-us') score += 30;
-    else if (lang === 'en-gb') score += 25;
+    if (code === target) score += 40;
+    else if (target === 'en' && code === 'en-us') score += 30;
+    else if (target === 'en' && code === 'en-gb') score += 25;
     else score += 10;
     return score;
   }
 
-  function pickBestEnglishTrack(tracks, preferredVssId) {
+  function pickBestTrack(tracks, preferredVssId, lang) {
     if (!Array.isArray(tracks) || tracks.length === 0) return null;
     if (preferredVssId) {
       const exact =
@@ -364,14 +367,20 @@
         tracks.find((t) => t.languageCode === preferredVssId);
       if (exact) return exact;
     }
-    const englishTracks = tracks
-      .filter(isEnglishTrack)
-      .sort((a, b) => scoreEnglishTrack(b) - scoreEnglishTrack(a));
-    return englishTracks[0] || null;
+    const langTracks = tracks
+      .filter((track) => isLangTrack(track, lang))
+      .sort((a, b) => scoreLangTrack(b, lang) - scoreLangTrack(a, lang));
+    return langTracks[0] || null;
   }
 
   function makeCueKey(videoId, lang, kind) {
     return `${videoId}::${(lang || '').toLowerCase()}::${kind || ''}`;
+  }
+
+  function latestKey(videoId, lang) {
+    const code = String(lang || '').toLowerCase();
+    const bucket = code.startsWith('ja') ? 'ja' : code.startsWith('en') ? 'en' : code || 'other';
+    return `${videoId}::LATEST::${bucket}`;
   }
 
   function handleTimedTextResponse(urlString, rawText) {
@@ -403,10 +412,7 @@
       cues
     };
     state.cuesByKey[key] = payload;
-
-    if (lang.toLowerCase().startsWith('en')) {
-      state.cuesByKey[`${videoId}::LATEST_EN`] = payload;
-    }
+    state.cuesByKey[latestKey(videoId, lang)] = payload;
 
     postToContent('YTLR_SUBTITLES_LOADED', payload);
   }
@@ -515,8 +521,8 @@
     return [];
   }
 
-  function hasCuesForVideo(videoId) {
-    return Boolean(state.cuesByKey[`${videoId}::LATEST_EN`]);
+  function hasCuesForVideo(videoId, lang) {
+    return Boolean(state.cuesByKey[latestKey(videoId, lang || 'en')]);
   }
 
   async function fetchTrackDirectly(videoId, track) {
@@ -551,7 +557,7 @@
     }
   }
 
-  function ensureEnglishTrackSelected(player, track) {
+  function ensureTrackSelected(player, track) {
     if (!player || !track) return;
     try {
       player.loadModule?.('captions');
@@ -569,7 +575,7 @@
     } catch (_e) {}
   }
 
-  function triggerPlayerCaptions(videoId, track, forceToggle) {
+  function triggerPlayerCaptions(videoId, track, forceToggle, lang) {
     const player = document.getElementById('movie_player');
     if (!player || !track) return false;
 
@@ -601,7 +607,7 @@
           if (ccBtn.getAttribute('aria-pressed') === 'false') {
             ccBtn.click();
           }
-          setTimeout(() => ensureEnglishTrackSelected(player, track), 250);
+          setTimeout(() => ensureTrackSelected(player, track), 250);
         }, 120);
         return true;
       } else if (!ccBtn) {
@@ -610,13 +616,13 @@
       }
 
       setTimeout(() => {
-        if (getCurrentVideoIdFromUrl() === videoId && !hasCuesForVideo(videoId)) {
-          ensureEnglishTrackSelected(player, track);
+        if (getCurrentVideoIdFromUrl() === videoId && !hasCuesForVideo(videoId, lang)) {
+          ensureTrackSelected(player, track);
         }
       }, 280);
       setTimeout(() => {
-        if (getCurrentVideoIdFromUrl() === videoId && !hasCuesForVideo(videoId)) {
-          ensureEnglishTrackSelected(player, track);
+        if (getCurrentVideoIdFromUrl() === videoId && !hasCuesForVideo(videoId, lang)) {
+          ensureTrackSelected(player, track);
         }
       }, 850);
 
@@ -629,24 +635,26 @@
   async function requestSubtitles(videoId, preferredVssId, options) {
     if (!videoId) return;
     const force = Boolean(options?.force);
+    const lang = options?.lang === 'ja' ? 'ja' : 'en';
 
     const tracks = resolveTracks(videoId);
     if (tracks.length > 0) {
-      postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+      postToContent('YTLR_TRACKS_FOUND', { videoId, tracks, lang });
     } else {
       console.info('[YTLR] no tracks found yet for', videoId);
       return;
     }
 
-    const bestTrack = pickBestEnglishTrack(tracks, preferredVssId);
+    const bestTrack = pickBestTrack(tracks, preferredVssId, lang);
     if (!bestTrack) {
-      const cachedLatest = state.cuesByKey[`${videoId}::LATEST_EN`];
+      const cachedLatest = state.cuesByKey[latestKey(videoId, lang)];
       if (cachedLatest) {
         postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
       } else {
-        console.info('[YTLR] no English track among', tracks.length, 'tracks');
-        postToContent('YTLR_NO_ENGLISH_TRACK', {
+        console.info('[YTLR] no', lang, 'track among', tracks.length, 'tracks');
+        postToContent('YTLR_NO_TRACK', {
           videoId,
+          lang,
           trackCount: tracks.length
         });
       }
@@ -666,14 +674,14 @@
       const directResult = await fetchTrackDirectly(videoId, bestTrack);
       if (directResult && directResult.cues.length > 0) {
         state.cuesByKey[key] = directResult;
-        state.cuesByKey[`${videoId}::LATEST_EN`] = directResult;
+        state.cuesByKey[latestKey(videoId, lang)] = directResult;
         postToContent('YTLR_SUBTITLES_LOADED', directResult);
         return;
       }
 
       // Fallback: ask YouTube's player itself to load the track (supplies POT token)
       if (force || !state.ccTriggeredByVideo[videoId]) {
-        triggerPlayerCaptions(videoId, bestTrack, force);
+        triggerPlayerCaptions(videoId, bestTrack, force, lang);
       }
     } finally {
       delete state.inFlightByKey[key];
@@ -771,21 +779,23 @@
     const { type, payload } = event.data;
     if (type === 'BRIDGE_READY') {
       const videoId = payload?.videoId || getCurrentVideoIdFromUrl();
+      const lang = payload?.lang === 'ja' ? 'ja' : 'en';
       if (videoId) {
         const tracks = resolveTracks(videoId);
         if (tracks.length > 0) {
-          postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+          postToContent('YTLR_TRACKS_FOUND', { videoId, tracks, lang });
         }
-        const cachedLatest = state.cuesByKey[`${videoId}::LATEST_EN`];
+        const cachedLatest = state.cuesByKey[latestKey(videoId, lang)];
         if (cachedLatest) {
           postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
         } else {
-          requestSubtitles(videoId, payload?.preferredVssId);
+          requestSubtitles(videoId, payload?.preferredVssId, { lang });
         }
       }
     } else if (type === 'REQUEST_SUBTITLES') {
       requestSubtitles(payload?.videoId || getCurrentVideoIdFromUrl(), payload?.preferredVssId, {
-        force: Boolean(payload?.force)
+        force: Boolean(payload?.force),
+        lang: payload?.lang === 'ja' ? 'ja' : 'en'
       });
     }
   });

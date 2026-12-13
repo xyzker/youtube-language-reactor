@@ -13,7 +13,7 @@
         <div class="logo">LR</div>
         <div>
           <div class="title">YouTube Language Reactor</div>
-          <div class="subtitle">英文字幕 · 悬停/点击发音 · 中文释义</div>
+          <div class="subtitle">英/日字幕 · 悬停/点击发音 · 中文释义</div>
         </div>
       </div>
       <label class="switch" title="开关插件">
@@ -31,6 +31,17 @@
     <main class="content">
       <section id="tab-settings" class="tab-panel active">
         <div class="group">
+          <div class="row">
+            <div class="label-col">
+              <div class="label">学习语言（原文字幕）</div>
+              <div class="desc">选择视频原文字幕语言，译文固定为简体中文</div>
+            </div>
+            <select id="opt-sourceLang" class="select">
+              <option value="en">英语 (English)</option>
+              <option value="ja">日语 (日本語)</option>
+            </select>
+          </div>
+
           <div class="row">
             <div class="label-col">
               <div class="label">查词触发方式</div>
@@ -66,10 +77,10 @@
         </div>
 
         <div class="group">
-          <div class="row">
+          <div class="row" id="row-accent">
             <div class="label-col">
-              <div class="label">发音口音</div>
-              <div class="desc">美式 / 英式音标与朗读语音</div>
+              <div class="label">发音口音（英语）</div>
+              <div class="desc">美式 / 英式音标与朗读语音；日语模式自动使用日语语音</div>
             </div>
             <select id="opt-accent" class="select">
               <option value="us">美式 (US)</option>
@@ -100,7 +111,7 @@
           <div class="row">
             <div class="label-col">
               <div class="label">双语字幕整句翻译</div>
-              <div class="desc">在英文字幕下方同步显示中文整句翻译</div>
+              <div class="desc">在原文字幕下方同步显示中文整句翻译</div>
             </div>
             <label class="switch small">
               <input type="checkbox" id="opt-showLineTranslation">
@@ -122,7 +133,7 @@
           <div class="row">
             <div class="label-col">
               <div class="label">字幕字体</div>
-              <div class="desc">选择适合阅读的常用英文字幕字体</div>
+              <div class="desc">选择适合阅读的常用字幕字体</div>
             </div>
             <select id="opt-fontFamily" class="select"></select>
           </div>
@@ -215,7 +226,7 @@
           <div class="row shortcut-row">
             <div class="label-col">
               <div class="label">上一句字幕</div>
-              <div class="desc">跳转到上一条英文字幕（需开启快捷切句）</div>
+              <div class="desc">跳转到上一条原文字幕（需开启快捷切句）</div>
             </div>
             <kbd class="kbd">A</kbd>
           </div>
@@ -223,7 +234,7 @@
           <div class="row shortcut-row">
             <div class="label-col">
               <div class="label">重播当前句</div>
-              <div class="desc">从头重播当前英文字幕（需开启快捷切句）</div>
+              <div class="desc">从头重播当前原文字幕（需开启快捷切句）</div>
             </div>
             <kbd class="kbd">S</kbd>
           </div>
@@ -231,7 +242,7 @@
           <div class="row shortcut-row">
             <div class="label-col">
               <div class="label">下一句字幕</div>
-              <div class="desc">跳转到下一条英文字幕（需开启快捷切句）</div>
+              <div class="desc">跳转到下一条原文字幕（需开启快捷切句）</div>
             </div>
             <kbd class="kbd">D</kbd>
           </div>

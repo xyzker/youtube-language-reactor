@@ -19,6 +19,10 @@
 
   const SELECT_KEYS = ['triggerMode', 'accent', 'audioEngine', 'fontFamily'];
 
+  function currentLang() {
+    return settings?.sourceLang === 'ja' ? 'ja' : 'en';
+  }
+
   function sendMessage(msg) {
     return new Promise((resolve) => {
       chrome.runtime.sendMessage(msg, (res) => {
@@ -36,7 +40,8 @@
     window.speechSynthesis.cancel();
     setTimeout(() => {
       const u = new SpeechSynthesisUtterance(word);
-      u.lang = settings?.accent === 'uk' ? 'en-GB' : 'en-US';
+      const lang = currentLang();
+      u.lang = lang === 'ja' ? 'ja-JP' : settings?.accent === 'uk' ? 'en-GB' : 'en-US';
       u.rate = Number(settings?.speechRate) || 1.0;
       window.speechSynthesis.speak(u);
     }, 20);
@@ -50,6 +55,7 @@
     const res = await sendMessage({
       type: 'PLAY_WORD_AUDIO',
       word,
+      lang: currentLang(),
       accent: settings?.accent || 'us',
       rate: settings?.speechRate || 1.0
     });
@@ -91,6 +97,24 @@
         settings = await saveSettings({ [key]: el.value });
       });
     }
+
+    const langEl = document.getElementById('opt-sourceLang');
+    const accentRow = document.getElementById('row-accent');
+    const syncLangUi = () => {
+      if (!accentRow) return;
+      // The US/UK distinction only exists for English; Japanese uses ja-JP voices.
+      accentRow.style.opacity = currentLang() === 'ja' ? '0.45' : '';
+      const accentSelect = document.getElementById('opt-accent');
+      if (accentSelect) accentSelect.disabled = currentLang() === 'ja';
+    };
+    if (langEl) {
+      langEl.value = settings.sourceLang || 'en';
+      langEl.addEventListener('change', async () => {
+        settings = await saveSettings({ sourceLang: langEl.value });
+        syncLangUi();
+      });
+    }
+    syncLangUi();
 
     const rateEl = document.getElementById('opt-speechRate');
     const rateVal = document.getElementById('val-speechRate');

@@ -1,28 +1,30 @@
-# YouTube Language Reactor (EN → 中文)
+# YouTube Language Reactor（英语 / 日语 → 中文）
 
-A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning English on YouTube.
+A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning English **or Japanese** on YouTube. Chinese translations, meanings, and example sentences are always Simplified Chinese.
 
 ## Features
 
-- **Interactive English Subtitles on YouTube**:
-  - Automatically loads English subtitles (`json3` / `vtt` / `xml` timedtext interception, direct track fetch, and live DOM fallback) across normal, theater, and fullscreen modes.
-  - Neighbouring caption fragments are merged into lines roughly three-fifths of the player width, so subtitles read as sentences instead of two-word stubs; one/two-word fragments are absorbed into their neighbours.
+- **Two learning languages**: switch between **English → 中文** and **日本語 → 中文** in the popup, or with the `英→中 / 日→中` button in the sidebar header. The chosen language decides which YouTube caption track is loaded (English subtitles for English, Japanese subtitles for Japanese), how subtitle text is split into words, and which dictionary is used.
+- **Interactive Original Subtitles on YouTube**:
+  - Automatically loads subtitles in the selected language (`json3` / `vtt` / `xml` timedtext interception, direct track fetch, and live DOM fallback) across normal, theater, and fullscreen modes.
+  - Neighbouring caption fragments are merged into lines roughly three-fifths of the player width, so subtitles read as sentences instead of two-word stubs; one/two-word fragments are absorbed into their neighbours. Japanese lines stop at `。`, ignore spaces when joining, and are measured in characters.
   - Works seamlessly across YouTube SPA navigation (`yt-navigate-finish`).
 - **Hover / Click Word Dictionary & Pronunciation**:
   - **Hover** (~135ms intent) or **Click** any word in the video subtitle overlay or transcript sidebar.
-  - Displays **US/UK IPA pronunciation**, **complete Chinese explanations (词性与完整中文释义)**, contraction/lemma hints, and **bilingual example sentences (双语例句)**.
-  - **Pronounces the word** using real recorded dictionary audio via an MV3 Offscreen player (with `window.speechSynthesis` TTS automatic fallback).
+  - **English**: US/UK IPA, complete Chinese explanations (词性与完整中文释义), contraction/lemma hints, and bilingual example sentences.
+  - **Japanese**: words are cut with `Intl.Segmenter` and conjugated tails are re-joined (`食べました`, `使っています`, `帰らなければ`), then de-inflected to the dictionary form (`原形: 食べる`) so the Chinese explanation, kana reading (`たべる`), part of speech and bilingual examples come from a real dictionary entry. Particles and polite/auxiliary forms (`は`, `を`, `です`, `した`, `ない`…) are answered from a built-in grammar glossary, because a dictionary only has homographs for them (は → 刃, と → 戸).
+  - **Pronounces the word** using real dictionary audio via an MV3 Offscreen player (with `window.speechSynthesis` TTS automatic fallback; Japanese uses `ja-JP` voices and Youdao's Japanese voice endpoint).
   - **Auto-pause**: Optionally pauses the video while inspecting a word on hover and resumes when you move away; clicking pins the card open.
 - **Phrase Selection Lookup** (multi-word selection):
   - **Drag-select multiple words** in the subtitle overlay or transcript sidebar.
-  - **Word snapping**: if a drag starts or ends in the middle of a word, the selection automatically expands to the whole word — no need to line up the drag with the exact letters.
+  - **Word snapping**: if a drag starts or ends in the middle of a word, the selection automatically expands to the whole word — no need to line up the drag with the exact letters. Japanese selections are snapped to segmenter word boundaries.
   - Automatically looks up the **Chinese translation of the phrase**, shows bilingual examples when available, and **speaks the phrase** (dictionary audio with TTS fallback).
   - The phrase card behaves like the word hover card: it stays while the pointer is on the selected phrase and **closes by itself (with the selection highlight) as soon as the pointer moves away**; `Esc` or a click elsewhere also closes it.
   - Press `R` to save the phrase to your vocabulary book, or click the speaker button to replay it.
   - The subtitle overlay can still be repositioned by dragging its `⋮⋮ 拖动` handle.
 - **Side Transcript Panel**:
-  - Time-synced scrollable English transcript next to the video.
-  - Click any timestamp to jump there, search keywords, switch English subtitle tracks, or toggle bilingual Chinese line translation.
+  - Time-synced scrollable transcript of the selected language next to the video.
+  - Click any timestamp to jump there, search keywords, switch subtitle tracks, or toggle bilingual Chinese line translation.
 - **Vocabulary Book & Export**:
   - Bookmark words (`☆ / ★` or press `R` while viewing a definition) right from the popup card and export saved words as CSV (with UTF-8 BOM for Excel/Anki).
   - Saved words are underlined in the subtitle overlay and transcript. Saved **phrases** get one continuous underline across all of their words (spaces, punctuation, and line wraps included).
@@ -51,21 +53,31 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 2. Enable **Developer mode** (top-right toggle).
 3. Click **Load unpacked** and select this folder:
    `D:\project\youtube-language-reactor`
-4. Open any YouTube video with English subtitles (e.g., `https://www.youtube.com/watch?v=...`).
+4. Open any YouTube video with English or Japanese subtitles (e.g., `https://www.youtube.com/watch?v=...`).
+5. For a Japanese video, click the `英→中` button in the sidebar header so it reads `日→中`, or set **学习语言** to 日语 in the popup. The setting applies immediately without a page reload.
+
+## Japanese mode notes
+
+- Japanese YouTube videos usually expose one `ja` track (often auto-generated `asr`) plus many auto-translated tracks. The bridge loads the original `ja` track first and only falls back to another track when none exists.
+- Word boundaries come from `Intl.Segmenter('ja')`. ICU cannot inflect, so a verb such as `食べました` arrives as several pieces; `src/shared/ja-lang.js` re-joins them whenever the joined form de-inflects to a dictionary form, then looks the word up by that form.
+- Lookup order: Youdao 日汉 dictionary (`jc`, with POS + bilingual examples) → Youdao `suggest` headwords (covers gaps such as 行く / 寝る / 座る, and adds a kana reading) → Youdao for the de-inflected candidates → Google `ja→zh-CN` as a last resort. Results are cached in `chrome.storage.local`, keyed per language.
+- Line translations use Google `ja→zh-CN` with MyMemory as a fallback; nothing is uploaded except the single subtitle line being translated.
+- Readings (かな) are shown where English mode shows IPA; the 美/英 accent switch is disabled for Japanese because pronunciation is always `ja-JP`.
 
 ## Project Structure
 
 - `manifest.json` — Chrome Extension Manifest V3 configuration
-- `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge; also wraps Skip-button click listeners so YouTube's own handler accepts the ad-skip click
-- `src/content/tokenizer.js` — English word/contraction/hyphenation tokenizer
-- `src/content/cue-group.js` — Merges short caption fragments into subtitle lines ~3/5 of the player width (sentence-aware, skips long pauses, absorbs 1-2 word orphans)
+- `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge (picks the track for the selected language); also wraps Skip-button click listeners so YouTube's own handler accepts the ad-skip click
+- `src/content/tokenizer.js` — Language-aware tokenizer (English words/contractions, Japanese segmenter words) plus phrase helpers
+- `src/shared/ja-lang.js` — Japanese word segmentation (`Intl.Segmenter` + conjugated-tail joining) and conjugation stripping (`食べました → 食べる`)
+- `src/content/cue-group.js` — Merges short caption fragments into subtitle lines ~3/5 of the player width (sentence-aware, skips long pauses, absorbs 1-2 word orphans; Japanese joins without spaces and breaks at `。`)
 - `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, and transcript sidebar
 - `src/content/ad-skip.js` — Video ad mute/16x/trusted-click and SponsorBlock sponsor-segment skipping
 - `src/content/styles.css` — Dark-themed overlay, tooltip, sidebar, and skip-note styling
 - `src/background/background.js` — Extension service worker & vocabulary storage
 - `src/background/sponsor-service.js` — Privacy-preserving SponsorBlock API client and in-memory cache
-- `src/background/dictionary-service.js` — Multi-source English→Chinese lookup, phonetics, and caching
-- `src/background/lemmatizer.js` — Inflection & contraction normalization
+- `src/background/dictionary-service.js` — Multi-source lookups: English→Chinese (Youdao EC, Google, dictionaryapi.dev, offline core dict) and Japanese→Chinese (Youdao 日汉 `jc`, Youdao suggest headwords, Google `ja→zh-CN`), plus phonetics/readings and caching
+- `src/background/lemmatizer.js` — English inflection & contraction normalization
 - `src/background/mini-dict.js` — Offline core English-Chinese dictionary with IPA
 - `src/offscreen/offscreen.html`, `src/offscreen/offscreen.js` — MV3 Offscreen audio playback
 - `src/popup/popup.html`, `src/popup/popup.css`, `src/popup/popup.js` — Settings & vocabulary manager

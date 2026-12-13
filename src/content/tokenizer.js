@@ -1,7 +1,22 @@
 (function (global) {
   'use strict';
 
+  // Two subtitle languages are supported: English (space separated words) and
+  // Japanese (no spaces, so words come from ICU segmentation plus a kana-tail
+  // un-merger for conjugated forms). Everything in this module takes a `lang`
+  // argument and falls back to English so existing call sites keep working.
+
   const WORD_RE = /([A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*)/g;
+  const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
+  const MAX_PHRASE_CHARS = 300;
+
+  function normalizeLang(lang) {
+    return lang === 'ja' ? 'ja' : 'en';
+  }
+
+  function getJa() {
+    return global.YTLR_JA || null;
+  }
 
   function normalizeLookupWord(raw) {
     if (!raw || typeof raw !== 'string') return '';
@@ -11,8 +26,14 @@
       .toLowerCase();
   }
 
-  function tokenizeText(text) {
-    if (!text || typeof text !== 'string') return [];
+  function normalizeJaLookupWord(raw) {
+    const ja = getJa();
+    if (!ja) return String(raw || '').trim();
+    return ja.normalizeWord(raw);
+  }
+
+  // ==================== English ====================
+  function tokenizeEnglish(text) {
     const tokens = [];
     let lastIndex = 0;
     WORD_RE.lastIndex = 0;
@@ -51,9 +72,38 @@
     return tokens;
   }
 
+  // ==================== Japanese ====================
+  function tokenizeJapanese(text) {
+    const ja = getJa();
+    const tokens = [];
+    const segments = ja ? ja.segmentWords(text) : [{ text: String(text || ''), word: true }];
+
+    for (const segment of segments) {
+      const value = segment.text;
+      if (!value) continue;
+      if (segment.word) {
+        const normalized = ja ? ja.normalizeWord(value) : value;
+        if (normalized) {
+          tokens.push({ type: 'word', value, normalized });
+        } else {
+          tokens.push({ type: 'text', value });
+        }
+      } else {
+        tokens.push({ type: 'text', value });
+      }
+    }
+    return tokens;
+  }
+
+  function tokenizeText(text, lang) {
+    if (!text || typeof text !== 'string') return [];
+    return normalizeLang(lang) === 'ja' ? tokenizeJapanese(text) : tokenizeEnglish(text);
+  }
+
   function renderTokenizedFragment(text, options) {
     const frag = document.createDocumentFragment();
-    const tokens = tokenizeText(text);
+    const lang = normalizeLang(options?.lang);
+    const tokens = tokenizeText(text, lang);
     const contextText = text;
     const className = options?.wordClassName || 'ytlr-word';
 
@@ -73,10 +123,14 @@
     return frag;
   }
 
-  const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
-
-  function splitPhraseWords(text) {
+  // ==================== Phrase helpers ====================
+  function splitPhraseWords(text, lang) {
     if (!text || typeof text !== 'string') return [];
+    if (normalizeLang(lang) === 'ja') {
+      const ja = getJa();
+      if (!ja) return [];
+      return ja.splitWords(text);
+    }
     const matches = text.match(PHRASE_WORD_RE) || [];
     const words = [];
     for (const match of matches) {
@@ -86,15 +140,43 @@
     return words;
   }
 
+  function countPhraseWords(text, lang) {
+    if (!text) return 0;
+    if (normalizeLang(lang) === 'ja') {
+      const ja = getJa();
+      return ja ? ja.countWords(text) : String(text).trim().length > 0 ? 1 : 0;
+    }
+    const matches = String(text).match(PHRASE_WORD_RE);
+    return matches ? matches.length : 0;
+  }
+
+  // Drag-selected text: English keeps letters/digits, punctuation is trimmed.
+  // Japanese may not drop its script, so only edge punctuation and spacing go.
+  function normalizeSelectedPhrase(raw, lang) {
+    if (normalizeLang(lang) === 'ja') {
+      const ja = getJa();
+      const str = String(raw || '');
+      if (ja) return ja.normalizePhrase(str);
+      return str.replace(/\s+/g, ' ').trim();
+    }
+    return String(raw || '')
+      .replace(/[’‘]/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .replace(/[^A-Za-z0-9]+$/, '')
+      .trim();
+  }
+
   // Vocabulary keys are stored exactly as the user selected them, e.g. "a little
   // bit" or "take, off". Only multi-word keys become phrase match lists; single
   // words stay plain set membership in the caller.
-  function getSavedPhraseWordLists(savedWords) {
+  function getSavedPhraseWordLists(savedWords, lang) {
     const lists = [];
     if (!savedWords) return lists;
     for (const key of savedWords) {
       if (!key || typeof key !== 'string') continue;
-      const words = splitPhraseWords(key);
+      const words = splitPhraseWords(key, lang);
       if (words.length >= 2) lists.push(words);
     }
     lists.sort((a, b) => b.length - a.length);
@@ -137,10 +219,15 @@
   }
 
   global.YTLR_TOKENIZER = {
+    MAX_PHRASE_CHARS,
+    normalizeLang,
     normalizeLookupWord,
+    normalizeJaLookupWord,
     tokenizeText,
     renderTokenizedFragment,
     splitPhraseWords,
+    countPhraseWords,
+    normalizeSelectedPhrase,
     getSavedPhraseWordLists,
     collectPhraseWordRuns,
     collectPhraseWordIndexes

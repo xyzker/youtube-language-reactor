@@ -49,8 +49,33 @@
     return preset.stack;
   }
 
+  // Subtitle languages the extension can teach. The translation side is always
+  // Simplified Chinese, so only the source (original subtitle) language varies.
+  const SOURCE_LANGS = Object.freeze([
+    { id: 'en', label: '英语 (English)', shortLabel: '英', speechLang: 'en-US', name: 'English' },
+    { id: 'ja', label: '日语 (日本語)', shortLabel: '日', speechLang: 'ja-JP', name: 'Japanese' }
+  ]);
+
+  function normalizeSourceLang(value) {
+    return value === 'ja' ? 'ja' : 'en';
+  }
+
+  function getSourceLang(id) {
+    const langId = normalizeSourceLang(id);
+    return SOURCE_LANGS.find((item) => item.id === langId) || SOURCE_LANGS[0];
+  }
+
+  // Matches a YouTube track language code (e.g. "ja", "ja-orig", "en-US").
+  function trackMatchesLang(languageCode, langId) {
+    const code = String(languageCode || '').toLowerCase();
+    const target = normalizeSourceLang(langId);
+    if (!code) return false;
+    return code === target || code.startsWith(`${target}-`) || code.startsWith(`${target}_`);
+  }
+
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
+    sourceLang: 'en', // 'en' (English subtitles) | 'ja' (Japanese subtitles)
     skipAds: true,
     skipSponsors: true,
     triggerMode: 'hover', // 'hover' (hover + click) | 'click' (click only)
@@ -87,6 +112,7 @@
 
   function mergeSettings(raw) {
     const merged = Object.assign({}, DEFAULT_SETTINGS, raw && typeof raw === 'object' ? raw : {});
+    merged.sourceLang = normalizeSourceLang(merged.sourceLang);
     merged.subtitlePosition = normalizeSubtitlePosition(merged.subtitlePosition);
     return merged;
   }
@@ -115,8 +141,12 @@
   global.YTLR_SETTINGS = {
     DEFAULT_SETTINGS,
     FONT_PRESETS,
+    SOURCE_LANGS,
     STORAGE_KEYS,
     getFontStack,
+    normalizeSourceLang,
+    getSourceLang,
+    trackMatchesLang,
     normalizeSubtitlePosition,
     mergeSettings,
     loadSettings,

@@ -1,10 +1,20 @@
 (function () {
   'use strict';
 
-  const { getFontStack, loadSettings, normalizeSubtitlePosition, saveSettings, STORAGE_KEYS } = globalThis.YTLR_SETTINGS;
+  const {
+    getFontStack,
+    loadSettings,
+    normalizeSourceLang,
+    normalizeSubtitlePosition,
+    saveSettings,
+    STORAGE_KEYS,
+    trackMatchesLang
+  } = globalThis.YTLR_SETTINGS;
   const {
     collectPhraseWordRuns,
+    countPhraseWords,
     getSavedPhraseWordLists,
+    normalizeSelectedPhrase,
     renderTokenizedFragment
   } = globalThis.YTLR_TOKENIZER;
 
@@ -17,6 +27,7 @@
   const state = {
     settings: null,
     videoId: '',
+    lang: 'en',
     tracks: [],
     selectedVssId: '',
     cues: [],
@@ -96,6 +107,16 @@
     window.speechSynthesis.addEventListener('voiceschanged', () => {
       cachedVoices = window.speechSynthesis.getVoices() || [];
     });
+  }
+
+  // The subtitle language currently being studied (drives track choice, word
+  // tokenizing, dictionary lookups and pronunciation).
+  function currentLang() {
+    return normalizeSourceLang(state.settings?.sourceLang);
+  }
+
+  function langLabel(lang = currentLang()) {
+    return lang === 'ja' ? '日文' : '英文';
   }
 
   function sendRuntimeMessage(msg) {
@@ -180,7 +201,7 @@
     const cueGroup = globalThis.YTLR_CUE_GROUP;
     if (!cueGroup || typeof cueGroup.groupCues !== 'function') return cues;
     try {
-      return cueGroup.groupCues(cues);
+      return cueGroup.groupCues(cues, { lang: currentLang() });
     } catch (err) {
       console.warn('[YTLR] cue grouping failed, using raw cues:', err?.message || err);
       return cues;
@@ -191,10 +212,24 @@
   let speakTtsTimer = null;
   let phraseClickGuardUntil = 0;
 
-  function pickTtsVoice(accent) {
+  function pickTtsVoice() {
     if (!cachedVoices.length && 'speechSynthesis' in window) {
       cachedVoices = window.speechSynthesis.getVoices() || [];
     }
+    if (currentLang() === 'ja') {
+      const jaNames = ['Google 日本語', 'Microsoft Nanami', 'Microsoft Keita', 'Kyoko', 'Otoya', 'O-ren'];
+      for (const name of jaNames) {
+        const hit = cachedVoices.find((v) => v.name?.includes(name));
+        if (hit) return hit;
+      }
+      return (
+        cachedVoices.find((v) => v.lang?.toLowerCase().startsWith('ja')) ||
+        cachedVoices.find((v) => v.lang?.toLowerCase().startsWith('en')) ||
+        null
+      );
+    }
+
+    const accent = state.settings?.accent || 'us';
     const targetPrefix = accent === 'uk' ? 'en-gb' : 'en-us';
     const preferredNames =
       accent === 'uk'
@@ -218,10 +253,11 @@
       speakTtsTimer = setTimeout(() => {
         try {
           const utter = new SpeechSynthesisUtterance(word);
+          const lang = currentLang();
           const accent = state.settings?.accent || 'us';
-          utter.lang = accent === 'uk' ? 'en-GB' : 'en-US';
+          utter.lang = lang === 'ja' ? 'ja-JP' : accent === 'uk' ? 'en-GB' : 'en-US';
           utter.rate = Math.min(1.5, Math.max(0.6, Number(state.settings?.speechRate) || 1.0));
-          const voice = pickTtsVoice(accent);
+          const voice = pickTtsVoice();
           if (voice) utter.voice = voice;
           window.speechSynthesis.speak(utter);
         } catch (_e) {}
@@ -245,6 +281,7 @@
     const res = await sendRuntimeMessage({
       type: 'PLAY_WORD_AUDIO',
       word,
+      lang: currentLang(),
       audioUrl: audioUrlHint || '',
       accent: state.settings?.accent || 'us',
       rate: state.settings?.speechRate || 1.0
@@ -256,23 +293,7 @@
   }
 
   // ==================== Phrase Selection ====================
-  const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
   const MAX_PHRASE_CHARS = 300;
-
-  function normalizeSelectedPhrase(raw) {
-    return String(raw || '')
-      .replace(/[’‘]/g, "'")
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/^[^A-Za-z0-9]+/, '')
-      .replace(/[^A-Za-z0-9]+$/, '')
-      .trim();
-  }
-
-  function countPhraseWords(text) {
-    const matches = String(text || '').match(PHRASE_WORD_RE);
-    return matches ? matches.length : 0;
-  }
 
   function createSelectionAnchor(range, fallbackRect) {
     let clonedRange = null;
@@ -346,10 +367,10 @@
       } catch (_err) {}
     }
 
-    const text = normalizeSelectedPhrase(range.toString());
+    const text = normalizeSelectedPhrase(range.toString(), currentLang());
     if (!text || text.length > MAX_PHRASE_CHARS) return null;
 
-    const wordCount = countPhraseWords(text);
+    const wordCount = countPhraseWords(text, currentLang());
     if (wordCount < 2) return null;
 
     const rect = range.getBoundingClientRect();
@@ -404,12 +425,12 @@
   // Drop the native selection highlight when the phrase card goes away, but
   // only when the selection still is that phrase (never someone else's).
   function clearPhraseSelection() {
-    const phraseText = normalizeSelectedPhrase(state.tooltip.word).toLowerCase();
+    const phraseText = normalizeSelectedPhrase(state.tooltip.word, currentLang()).toLowerCase();
     if (!phraseText) return;
     try {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
-      if (normalizeSelectedPhrase(sel.toString()).toLowerCase() !== phraseText) return;
+      if (normalizeSelectedPhrase(sel.toString(), currentLang()).toLowerCase() !== phraseText) return;
       sel.removeAllRanges();
     } catch (_err) {}
   }
@@ -446,7 +467,8 @@
     state.tooltip.anchorEl = anchorEl;
 
     const accent = state.settings?.accent || 'us';
-    const cacheKey = `phrase::${info.text.toLowerCase()}::${accent}`;
+    const lang = currentLang();
+    const cacheKey = `${lang}:phrase::${info.text.toLowerCase()}::${accent}`;
     const cached = state.dictCache.get(cacheKey) || null;
 
     state.tooltip.entry = cached;
@@ -464,6 +486,7 @@
     const res = await sendRuntimeMessage({
       type: 'LOOKUP_PHRASE',
       text: info.text,
+      lang,
       accent
     });
 
@@ -565,6 +588,8 @@
     const el = ensureTooltipEl();
     clearChildren(el);
     const isPhrase = state.tooltip.mode === 'phrase' || Boolean(entry?.isPhrase);
+    const lang = currentLang();
+    const isJa = lang === 'ja';
 
     // Header
     const header = document.createElement('div');
@@ -582,7 +607,7 @@
       const phraseBadge = document.createElement('span');
       phraseBadge.className = 'ytlr-tt-lemma ytlr-tt-phrase-badge';
       const phraseWordCount =
-        Number(entry?.wordCount) || countPhraseWords(state.tooltip.displayWord || state.tooltip.word);
+        Number(entry?.wordCount) || countPhraseWords(state.tooltip.displayWord || state.tooltip.word, lang);
       phraseBadge.textContent = phraseWordCount > 0 ? `短语 · ${phraseWordCount} 词` : '短语';
       titleWrap.appendChild(phraseBadge);
     } else if (entry?.lemma) {
@@ -634,7 +659,7 @@
 
     const accentTag = document.createElement('span');
     accentTag.className = 'ytlr-tt-accent-tag';
-    accentTag.textContent = (state.settings?.accent || 'us') === 'uk' ? '英' : '美';
+    accentTag.textContent = isJa ? '日' : (state.settings?.accent || 'us') === 'uk' ? '英' : '美';
 
     const speakerIcon = document.createElement('span');
     speakerIcon.textContent = '🔊';
@@ -644,7 +669,11 @@
     if (entry?.phonetic) {
       ipaSpan.textContent = entry.phonetic;
     } else if (loading) {
-      ipaSpan.textContent = isPhrase ? '查询短语释义中...' : '查询音标中...';
+      ipaSpan.textContent = isPhrase
+        ? '查询短语释义中...'
+        : isJa
+          ? '查询读音中...'
+          : '查询音标中...';
     } else {
       ipaSpan.textContent = isPhrase ? '朗读短语' : '点击朗读';
     }
@@ -678,7 +707,9 @@
       loadingEl.className = 'ytlr-tt-loading';
       loadingEl.textContent = isPhrase
         ? '正在查询短语释义与双语例句...'
-        : '正在查询完整中文释义、音标与例句...';
+        : isJa
+          ? '正在查询中文释义、读音与例句...'
+          : '正在查询完整中文释义、音标与例句...';
       el.appendChild(loadingEl);
       return;
     }
@@ -876,7 +907,8 @@
     const seq = state.tooltip.lookupSeq;
 
     const accent = state.settings?.accent || 'us';
-    const cacheKey = `${word}::${accent}`;
+    const lang = currentLang();
+    const cacheKey = `${lang}:${word}::${accent}`;
     const cached = state.dictCache.get(cacheKey) || null;
 
     state.tooltip.entry = cached;
@@ -899,6 +931,7 @@
     const res = await sendRuntimeMessage({
       type: 'LOOKUP_WORD',
       word,
+      lang,
       accent
     });
 
@@ -1091,7 +1124,7 @@
   function refreshSavedWordMarks() {
     // Saved phrases (multi-word vocab keys) normally never match a single token, so
     // resolve them into connected runs over the words of each rendered cue.
-    const phraseLists = getSavedPhraseWordLists(state.savedWords);
+    const phraseLists = getSavedPhraseWordLists(state.savedWords, currentLang());
     const phraseWordEls = new Set();
 
     // Rebuild connected underline elements from scratch; they are empty absolute
@@ -1602,7 +1635,7 @@
       playerBtnEl = document.createElement('button');
       playerBtnEl.type = 'button';
       playerBtnEl.className = 'ytp-button ytlr-player-btn';
-      playerBtnEl.title = 'YouTube Language Reactor (开关互动英文字幕)';
+      playerBtnEl.title = 'YouTube Language Reactor (开关互动字幕)';
 
       const badge = document.createElement('span');
       badge.className = 'ytlr-player-badge';
@@ -1650,7 +1683,7 @@
       title.textContent = 'Language Reactor · EN→中';
       sidebarStatusEl = document.createElement('div');
       sidebarStatusEl.className = 'ytlr-sb-status';
-      sidebarStatusEl.textContent = '等待加载英文字幕...';
+      sidebarStatusEl.textContent = '等待加载字幕...';
 
       titleWrap.appendChild(title);
       titleWrap.appendChild(sidebarStatusEl);
@@ -1660,16 +1693,28 @@
       const headerActions = document.createElement('div');
       headerActions.className = 'ytlr-sb-header-actions';
 
+      const langBtn = document.createElement('button');
+      langBtn.type = 'button';
+      langBtn.className = 'ytlr-sb-btn ytlr-sb-lang-btn';
+      langBtn.textContent = '英→中';
+      langBtn.title = '切换学习语言：英语 / 日语字幕（中译为简体中文）';
+      langBtn.addEventListener('click', async () => {
+        const next = currentLang() === 'ja' ? 'en' : 'ja';
+        state.settings = await saveSettings({ sourceLang: next });
+        switchSubtitleLanguage();
+      });
+
       const reloadBtn = document.createElement('button');
       reloadBtn.type = 'button';
       reloadBtn.className = 'ytlr-sb-btn';
       reloadBtn.textContent = '↻';
-      reloadBtn.title = '重新获取英文字幕';
+      reloadBtn.title = '重新获取字幕';
       reloadBtn.addEventListener('click', () => {
         if (!state.videoId) return;
-        if (sidebarStatusEl) sidebarStatusEl.textContent = '正在重新获取英文字幕...';
+        if (sidebarStatusEl) sidebarStatusEl.textContent = `正在重新获取${langLabel()}字幕...`;
         postToBridge('REQUEST_SUBTITLES', {
           videoId: state.videoId,
+          lang: currentLang(),
           preferredVssId: state.selectedVssId,
           force: true
         });
@@ -1691,6 +1736,7 @@
         collapseBtn.textContent = state.sidebarCollapsed ? '展开' : '收起';
       });
 
+      headerActions.appendChild(langBtn);
       headerActions.appendChild(reloadBtn);
       headerActions.appendChild(enableBtn);
       headerActions.appendChild(collapseBtn);
@@ -1714,6 +1760,7 @@
         state.activeCueIndex = -1;
         postToBridge('REQUEST_SUBTITLES', {
           videoId: state.videoId,
+          lang: currentLang(),
           preferredVssId: state.selectedVssId
         });
       });
@@ -1785,19 +1832,18 @@
     if (!trackSelectEl) return;
     clearChildren(trackSelectEl);
 
-    const engTracks = state.tracks.filter((t) => {
-      const l = (t.languageCode || '').toLowerCase();
-      return l === 'en' || l.startsWith('en-');
-    });
-    const list = engTracks.length > 0 ? engTracks : state.tracks;
+    const lang = currentLang();
+    const list = state.tracks.filter((t) => trackMatchesLang(t.languageCode, lang));
 
     if (list.length === 0) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '暂无可用字幕轨';
+      opt.textContent = `暂无${langLabel(lang)}字幕轨`;
       trackSelectEl.appendChild(opt);
+      trackSelectEl.disabled = true;
       return;
     }
+    trackSelectEl.disabled = false;
 
     for (const track of list) {
       const opt = document.createElement('option');
@@ -1832,7 +1878,7 @@
 
     const enDiv = document.createElement('div');
     enDiv.className = 'ytlr-cue-en';
-    enDiv.appendChild(renderTokenizedFragment(cue.text));
+    enDiv.appendChild(renderTokenizedFragment(cue.text, { lang: currentLang() }));
 
     const cnDiv = document.createElement('div');
     cnDiv.className = 'ytlr-cue-cn';
@@ -1867,7 +1913,7 @@
       empty.textContent =
         state.domFallbackText
           ? '正在使用实时屏幕字幕识别（可直接在视频底部字幕上悬停或点击查词）。'
-          : '当前视频暂未检测到英文字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。';
+          : `当前视频暂未检测到${langLabel()}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
       cueListEl.appendChild(empty);
       return;
     }
@@ -1957,7 +2003,8 @@
 
     const res = await sendRuntimeMessage({
       type: 'TRANSLATE_LINE',
-      text
+      text,
+      lang: currentLang()
     });
     state.pendingLineTranslations.delete(text);
 
@@ -1991,8 +2038,9 @@
 
   // ==================== Subtitle Sync Loop ====================
   function updateNativeCaptionHiding() {
-    const hasEnTrack = state.tracks.some((t) => (t.languageCode || '').toLowerCase().startsWith('en'));
-    const hasSubtitles = state.cues.length > 0 || Boolean(state.domFallbackText) || hasEnTrack;
+    const lang = currentLang();
+    const hasLangTrack = state.tracks.some((t) => trackMatchesLang(t.languageCode, lang));
+    const hasSubtitles = state.cues.length > 0 || Boolean(state.domFallbackText) || hasLangTrack;
     const shouldHide = Boolean(state.settings?.enabled && state.videoId && hasSubtitles);
     document.documentElement.classList.toggle('ytlr-hide-native-cc', shouldHide);
   }
@@ -2017,7 +2065,7 @@
 
     if (state.lastRenderedOverlayText !== text) {
       clearChildren(overlayEnEl);
-      overlayEnEl.appendChild(renderTokenizedFragment(text));
+      overlayEnEl.appendChild(renderTokenizedFragment(text, { lang: currentLang() }));
       state.lastRenderedOverlayText = text;
       refreshSavedWordMarks();
     }
@@ -2097,15 +2145,72 @@
     applySettingsToUI();
   }
 
+  // Drops the current track/cues and asks the bridge for the other language.
+  // The bridge keeps per-language caches, so switching back is instant.
+  let lastLangSwitch = { lang: '', at: 0 };
+
+  // Keeps the overlay/sidebar language styling and labels in sync with the
+  // selected subtitle language (called on switches and on settings changes).
+  function applyLanguageLabels(lang = currentLang()) {
+    const isJa = lang === 'ja';
+    if (overlayEl) overlayEl.classList.toggle('ytlr-lang-ja', isJa);
+    if (cueListEl) cueListEl.classList.toggle('ytlr-lang-ja', isJa);
+    if (!sidebarEl) return;
+    sidebarEl.classList.toggle('ytlr-lang-ja', isJa);
+    const titleEl = sidebarEl.querySelector('.ytlr-sb-title');
+    if (titleEl) titleEl.textContent = `Language Reactor · ${isJa ? '日' : 'EN'}→中`;
+    const langBtn = sidebarEl.querySelector('.ytlr-sb-lang-btn');
+    if (langBtn) langBtn.textContent = isJa ? '日→中' : '英→中';
+  }
+
+  function switchSubtitleLanguage() {
+    const lang = currentLang();
+    const now = Date.now();
+    // The sidebar button both saves the setting and calls this, while the
+    // storage listener calls it again; run once per switch.
+    if (lastLangSwitch.lang === lang && now - lastLangSwitch.at < 1200) return;
+    lastLangSwitch = { lang, at: now };
+
+    state.lang = lang;
+    state.tracks = [];
+    state.selectedVssId = '';
+    state.cues = [];
+    state.activeCueIndex = -1;
+    state.domFallbackText = '';
+    state.lastRenderedOverlayText = null;
+    state.lineTranslations.clear();
+    state.pendingLineTranslations.clear();
+
+    updateTrackSelector();
+    updateNativeCaptionHiding();
+    applyLanguageLabels(lang);
+    renderSidebarCueList();
+    if (overlayEl) overlayEl.classList.add('ytlr-hidden');
+
+    if (!state.videoId) return;
+    if (sidebarStatusEl) sidebarStatusEl.textContent = `正在加载${langLabel(lang)}字幕...`;
+    postToBridge('REQUEST_SUBTITLES', {
+      videoId: state.videoId,
+      lang,
+      preferredVssId: '',
+      force: true
+    });
+  }
+
   function applySettingsToUI() {
     const s = state.settings;
     if (!s) return;
+
+    const lang = currentLang();
+    const langChanged = state.lang !== lang;
+    state.lang = lang;
 
     const fontStack = getFontStack(s.fontFamily);
     if (overlayEl) {
       overlayEl.style.setProperty('--ytlr-font-size', `${s.fontSize || 24}px`);
       overlayEl.style.setProperty('--ytlr-font-family', fontStack);
     }
+    applyLanguageLabels(lang);
 
     updatePlayerBtnState();
     updateNativeCaptionHiding();
@@ -2137,6 +2242,11 @@
       });
     }
 
+    if (langChanged) {
+      switchSubtitleLanguage();
+      return;
+    }
+
     applyOverlayPosition();
     syncSubtitle();
     refreshSavedWordMarks();
@@ -2154,7 +2264,9 @@
       const t = (s.textContent || '').trim();
       if (t) parts.push(t);
     });
-    const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+    // Japanese captions are written without spaces; English segments need one.
+    const joined = currentLang() === 'ja' ? parts.join('') : parts.join(' ');
+    const text = joined.replace(/\s+/g, ' ').trim();
     if (text !== state.domFallbackText) {
       state.domFallbackText = text;
       if (text && sidebarStatusEl && state.cues.length === 0) {
@@ -2267,26 +2379,31 @@
     if (type === 'YTLR_TRACKS_FOUND') {
       state.tracks = Array.isArray(payload.tracks) ? payload.tracks : [];
       console.info('[YTLR] tracks found:', state.tracks.length, state.tracks.map((t) => t.languageCode));
+      const lang = currentLang();
       if (!state.selectedVssId && state.tracks.length > 0) {
-        const engManual = state.tracks.find((t) => (t.languageCode || '').toLowerCase().startsWith('en') && !t.isAuto);
-        const engAny = state.tracks.find((t) => (t.languageCode || '').toLowerCase().startsWith('en'));
-        const chosen = engManual || engAny;
+        const langTracks = state.tracks.filter((t) => trackMatchesLang(t.languageCode, lang));
+        const chosen = langTracks.find((t) => !t.isAuto) || langTracks[0];
         if (chosen) state.selectedVssId = chosen.vssId || chosen.languageCode;
       }
       updateTrackSelector();
       updateNativeCaptionHiding();
       if (state.cues.length === 0 && sidebarStatusEl) {
+        const hasLangTrack = state.tracks.some((t) => trackMatchesLang(t.languageCode, lang));
         sidebarStatusEl.textContent = state.selectedVssId
-          ? '已找到英文字幕轨，正在加载...'
-          : '已找到字幕轨，未见英文';
+          ? `已找到${langLabel(lang)}字幕轨，正在加载...`
+          : hasLangTrack
+            ? '已找到字幕轨，正在加载...'
+            : `未检测到${langLabel(lang)}字幕轨`;
       }
     } else if (type === 'YTLR_SUBTITLES_LOADED') {
       const cues = Array.isArray(payload.cues) ? payload.cues : [];
       if (cues.length === 0) return;
 
-      // Prefer English track if incoming is English or we have no cues yet
-      const isEn = (payload.lang || '').toLowerCase().startsWith('en');
-      if (!isEn && state.cues.length > 0) return;
+      const lang = currentLang();
+      const incomingLang = String(payload.lang || '');
+      // Only show subtitles in the language currently being studied; a track the
+      // page loaded for its own purposes must not hijack the overlay.
+      if (incomingLang && !trackMatchesLang(incomingLang, lang)) return;
 
       console.info('[YTLR] subtitles loaded:', payload.lang, cues.length, 'cues');
       const groupedCues = buildCueTimeline(cues);
@@ -2295,18 +2412,19 @@
       state.domFallbackText = '';
       state.activeCueIndex = -1;
       if (sidebarStatusEl) {
-        sidebarStatusEl.textContent = `${isEn ? 'English' : payload.lang}${payload.isAuto ? ' (自动)' : ''} · ${groupedCues.length} 句`;
+        const label = trackMatchesLang(incomingLang, 'ja') ? '日本語' : trackMatchesLang(incomingLang, 'en') ? 'English' : incomingLang;
+        sidebarStatusEl.textContent = `${label}${payload.isAuto ? ' (自动)' : ''} · ${groupedCues.length} 句`;
       }
       updateNativeCaptionHiding();
       renderSidebarCueList();
       syncSubtitle();
-    } else if (type === 'YTLR_NO_ENGLISH_TRACK') {
-      console.info('[YTLR] no English track for', payload.videoId);
+    } else if (type === 'YTLR_NO_TRACK' || type === 'YTLR_NO_ENGLISH_TRACK') {
+      console.info('[YTLR] no track for', payload.videoId, payload.lang || '');
       if (state.cues.length === 0 && sidebarStatusEl) {
-        sidebarStatusEl.textContent = '未检测到英文字幕轨';
-        updateNativeCaptionHiding();
-        renderSidebarCueList();
+        sidebarStatusEl.textContent = `未检测到${langLabel()}字幕轨（可尝试切换语言或点 ↻ 重试）`;
       }
+      updateNativeCaptionHiding();
+      renderSidebarCueList();
     }
   });
 
@@ -2317,6 +2435,7 @@
     stopSyncTimer();
 
     state.videoId = newVideoId;
+    state.lang = currentLang();
     state.tracks = [];
     state.selectedVssId = '';
     state.cues = [];
@@ -2339,10 +2458,10 @@
       return;
     }
 
-    console.info('[YTLR] init video:', newVideoId);
+    console.info('[YTLR] init video:', newVideoId, 'lang:', state.lang);
     attachPlayerElements();
     if (sidebarStatusEl) {
-      sidebarStatusEl.textContent = '正在加载英文字幕...';
+      sidebarStatusEl.textContent = `正在加载${langLabel()}字幕...`;
     }
     updateTrackSelector();
 
@@ -2352,6 +2471,7 @@
       applySettingsToUI();
       postToBridge(attempt === 0 ? 'BRIDGE_READY' : 'REQUEST_SUBTITLES', {
         videoId: newVideoId,
+        lang: currentLang(),
         preferredVssId: state.selectedVssId,
         force: attempt >= 3 && !state.domFallbackText
       });
@@ -2372,7 +2492,7 @@
         !state.domFallbackText &&
         sidebarStatusEl
       ) {
-        sidebarStatusEl.textContent = '暂未获取到英文字幕（可点 ↻ 重试）';
+        sidebarStatusEl.textContent = `暂未获取到${langLabel()}字幕（可点 ↻ 重试）`;
       }
     }, 5500);
   }
