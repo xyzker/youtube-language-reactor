@@ -77,7 +77,6 @@
   let tooltipEl = null;
 
   let syncTimer = null;
-  let playerObserver = null;
   let playerResizeObserver = null;
   let overlayResizeObserver = null;
   let overlayPosRaf = 0;
@@ -1620,12 +1619,6 @@
     applySettingsToUI();
   }
 
-  function updateOverlayControlsOffset() {
-    if (!overlayEl || !playerEl) return;
-    const isAutohide = playerEl.classList.contains('ytp-autohide');
-    overlayEl.classList.toggle('ytlr-controls-visible', !isAutohide);
-  }
-
   function ensurePlayerControlButton() {
     if (!playerEl) return;
     const rightControls = playerEl.querySelector('.ytp-right-controls');
@@ -2301,9 +2294,6 @@
 
     if (playerEl !== nextPlayer) {
       playerEl = nextPlayer;
-      if (playerObserver) playerObserver.disconnect();
-      playerObserver = new MutationObserver(updateOverlayControlsOffset);
-      playerObserver.observe(playerEl, { attributes: true, attributeFilter: ['class'] });
       if (playerResizeObserver) playerResizeObserver.disconnect();
       if (typeof ResizeObserver !== 'undefined') {
         playerResizeObserver = new ResizeObserver(() => scheduleOverlayReposition());
@@ -2335,7 +2325,6 @@
     buildOverlay();
     ensurePlayerControlButton();
     buildSidebar();
-    updateOverlayControlsOffset();
     return true;
   }
 
