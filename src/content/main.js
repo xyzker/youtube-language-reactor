@@ -27,7 +27,8 @@
   const state = {
     settings: null,
     videoId: '',
-    lang: 'en',
+    lang: '',
+    langPref: null,
     tracks: [],
     selectedVssId: '',
     cues: [],
@@ -108,14 +109,31 @@
     });
   }
 
+  // Manual override from the popup; empty string means automatic detection from
+  // the video's caption tracks.
+  function preferredLang() {
+    const pref = normalizeSourceLang(state.settings?.sourceLang);
+    return pref === 'auto' ? '' : pref;
+  }
+
   // The subtitle language currently being studied (drives track choice, word
   // tokenizing, dictionary lookups and pronunciation).
   function currentLang() {
-    return normalizeSourceLang(state.settings?.sourceLang);
+    if (state.lang === 'ja' || state.lang === 'en') return state.lang;
+    return preferredLang() || 'en';
+  }
+
+  // What the page bridge should resolve: an explicit language or "auto".
+  function requestLang() {
+    return preferredLang() || 'auto';
   }
 
   function langLabel(lang = currentLang()) {
     return lang === 'ja' ? '日文' : '英文';
+  }
+
+  function missingTrackLabel() {
+    return preferredLang() ? `未检测到${langLabel(preferredLang())}字幕轨` : '未检测到英语或日语字幕轨';
   }
 
   function sendRuntimeMessage(msg) {
@@ -1686,17 +1704,6 @@
       const headerActions = document.createElement('div');
       headerActions.className = 'ytlr-sb-header-actions';
 
-      const langBtn = document.createElement('button');
-      langBtn.type = 'button';
-      langBtn.className = 'ytlr-sb-btn ytlr-sb-lang-btn';
-      langBtn.textContent = '英→中';
-      langBtn.title = '切换学习语言：英语 / 日语字幕（中译为简体中文）';
-      langBtn.addEventListener('click', async () => {
-        const next = currentLang() === 'ja' ? 'en' : 'ja';
-        state.settings = await saveSettings({ sourceLang: next });
-        switchSubtitleLanguage();
-      });
-
       const reloadBtn = document.createElement('button');
       reloadBtn.type = 'button';
       reloadBtn.className = 'ytlr-sb-btn';
@@ -1704,10 +1711,13 @@
       reloadBtn.title = '重新获取字幕';
       reloadBtn.addEventListener('click', () => {
         if (!state.videoId) return;
-        if (sidebarStatusEl) sidebarStatusEl.textContent = `正在重新获取${langLabel()}字幕...`;
+        if (sidebarStatusEl) {
+          sidebarStatusEl.textContent =
+            requestLang() === 'auto' ? '正在重新检测并获取字幕...' : `正在重新获取${langLabel()}字幕...`;
+        }
         postToBridge('REQUEST_SUBTITLES', {
           videoId: state.videoId,
-          lang: currentLang(),
+          lang: requestLang(),
           preferredVssId: state.selectedVssId,
           force: true
         });
@@ -1729,7 +1739,6 @@
         collapseBtn.textContent = state.sidebarCollapsed ? '展开' : '收起';
       });
 
-      headerActions.appendChild(langBtn);
       headerActions.appendChild(reloadBtn);
       headerActions.appendChild(enableBtn);
       headerActions.appendChild(collapseBtn);
@@ -1753,7 +1762,7 @@
         state.activeCueIndex = -1;
         postToBridge('REQUEST_SUBTITLES', {
           videoId: state.videoId,
-          lang: currentLang(),
+          lang: requestLang(),
           preferredVssId: state.selectedVssId
         });
       });
@@ -1906,7 +1915,7 @@
       empty.textContent =
         state.domFallbackText
           ? '正在使用实时屏幕字幕识别（可直接在视频底部字幕上悬停或点击查词）。'
-          : `当前视频暂未检测到${langLabel()}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
+          : `当前视频暂未检测到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
       cueListEl.appendChild(empty);
       return;
     }
@@ -2138,33 +2147,35 @@
     applySettingsToUI();
   }
 
-  // Drops the current track/cues and asks the bridge for the other language.
-  // The bridge keeps per-language caches, so switching back is instant.
+  // Drops the current track/cues and asks the bridge to resolve the language
+  // again (auto-detect) or load the manually chosen one.
   let lastLangSwitch = { lang: '', at: 0 };
 
   // Keeps the overlay/sidebar language styling and labels in sync with the
   // selected subtitle language (called on switches and on settings changes).
   function applyLanguageLabels(lang = currentLang()) {
     const isJa = lang === 'ja';
+    const pendingAuto = !preferredLang() && !state.lang;
     if (overlayEl) overlayEl.classList.toggle('ytlr-lang-ja', isJa);
     if (cueListEl) cueListEl.classList.toggle('ytlr-lang-ja', isJa);
     if (!sidebarEl) return;
     sidebarEl.classList.toggle('ytlr-lang-ja', isJa);
     const titleEl = sidebarEl.querySelector('.ytlr-sb-title');
-    if (titleEl) titleEl.textContent = `Language Reactor · ${isJa ? '日' : 'EN'}→中`;
-    const langBtn = sidebarEl.querySelector('.ytlr-sb-lang-btn');
-    if (langBtn) langBtn.textContent = isJa ? '日→中' : '英→中';
+    if (titleEl) {
+      const tag = pendingAuto ? '自动' : isJa ? '日' : 'EN';
+      titleEl.textContent = `Language Reactor · ${tag}→中`;
+    }
   }
 
   function switchSubtitleLanguage() {
-    const lang = currentLang();
+    const request = requestLang();
     const now = Date.now();
-    // The sidebar button both saves the setting and calls this, while the
-    // storage listener calls it again; run once per switch.
-    if (lastLangSwitch.lang === lang && now - lastLangSwitch.at < 1200) return;
-    lastLangSwitch = { lang, at: now };
+    // A popup change can arrive through both saveSettings and storage.onChanged;
+    // run once per switch.
+    if (lastLangSwitch.lang === request && now - lastLangSwitch.at < 1200) return;
+    lastLangSwitch = { lang: request, at: now };
 
-    state.lang = lang;
+    state.lang = preferredLang();
     state.tracks = [];
     state.selectedVssId = '';
     state.cues = [];
@@ -2176,15 +2187,18 @@
 
     updateTrackSelector();
     updateNativeCaptionHiding();
-    applyLanguageLabels(lang);
+    applyLanguageLabels(currentLang());
     renderSidebarCueList();
     if (overlayEl) overlayEl.classList.add('ytlr-hidden');
 
     if (!state.videoId) return;
-    if (sidebarStatusEl) sidebarStatusEl.textContent = `正在加载${langLabel(lang)}字幕...`;
+    if (sidebarStatusEl) {
+      sidebarStatusEl.textContent =
+        request === 'auto' ? '正在自动检测字幕语言...' : `正在加载${langLabel(request)}字幕...`;
+    }
     postToBridge('REQUEST_SUBTITLES', {
       videoId: state.videoId,
-      lang,
+      lang: request,
       preferredVssId: '',
       force: true
     });
@@ -2194,9 +2208,15 @@
     const s = state.settings;
     if (!s) return;
 
+    const pref = preferredLang();
+    const langChanged = state.langPref !== pref;
+    state.langPref = pref;
+    if (pref) {
+      state.lang = pref;
+    } else if (state.lang !== 'ja' && state.lang !== 'en') {
+      state.lang = '';
+    }
     const lang = currentLang();
-    const langChanged = state.lang !== lang;
-    state.lang = lang;
 
     const fontStack = getFontStack(s.fontFamily);
     if (overlayEl) {
@@ -2368,6 +2388,24 @@
     if (type === 'YTLR_TRACKS_FOUND') {
       state.tracks = Array.isArray(payload.tracks) ? payload.tracks : [];
       console.info('[YTLR] tracks found:', state.tracks.length, state.tracks.map((t) => t.languageCode));
+
+      // In auto mode the bridge resolves the language from the available tracks.
+      const pref = preferredLang();
+      const bridgeLang = payload.lang === 'ja' || payload.lang === 'en' ? payload.lang : '';
+      let langDetected = false;
+      if (!pref && bridgeLang && state.lang !== bridgeLang) {
+        state.lang = bridgeLang;
+        langDetected = true;
+        if (state.cues.length > 0) {
+          state.cues = [];
+          state.activeCueIndex = -1;
+        }
+        state.lastRenderedOverlayText = null;
+        state.lineTranslations.clear();
+        state.pendingLineTranslations.clear();
+        applyLanguageLabels(bridgeLang);
+      }
+
       const lang = currentLang();
       if (!state.selectedVssId && state.tracks.length > 0) {
         const langTracks = state.tracks.filter((t) => trackMatchesLang(t.languageCode, lang));
@@ -2376,23 +2414,46 @@
       }
       updateTrackSelector();
       updateNativeCaptionHiding();
+      if (langDetected) renderSidebarCueList();
       if (state.cues.length === 0 && sidebarStatusEl) {
         const hasLangTrack = state.tracks.some((t) => trackMatchesLang(t.languageCode, lang));
         sidebarStatusEl.textContent = state.selectedVssId
           ? `已找到${langLabel(lang)}字幕轨，正在加载...`
           : hasLangTrack
             ? '已找到字幕轨，正在加载...'
-            : `未检测到${langLabel(lang)}字幕轨`;
+            : `${missingTrackLabel()}（可点 ↻ 重试）`;
       }
     } else if (type === 'YTLR_SUBTITLES_LOADED') {
       const cues = Array.isArray(payload.cues) ? payload.cues : [];
       if (cues.length === 0) return;
 
-      const lang = currentLang();
+      const pref = preferredLang();
       const incomingLang = String(payload.lang || '');
-      // Only show subtitles in the language currently being studied; a track the
-      // page loaded for its own purposes must not hijack the overlay.
-      if (incomingLang && !trackMatchesLang(incomingLang, lang)) return;
+      // Manual override: only show subtitles in the chosen language. Auto mode:
+      // accept the first supported language the video provides.
+      if (incomingLang) {
+        if (pref) {
+          if (!trackMatchesLang(incomingLang, pref)) return;
+        } else {
+          const detected = trackMatchesLang(incomingLang, 'ja')
+            ? 'ja'
+            : trackMatchesLang(incomingLang, 'en')
+              ? 'en'
+              : '';
+          if (!detected) return;
+          // Once auto-detection has settled, ignore tracks the page fetched in
+          // the other language for its own player UI.
+          if (state.lang && state.lang !== detected) return;
+          if (state.lang !== detected) {
+            state.lang = detected;
+            state.lineTranslations.clear();
+            state.pendingLineTranslations.clear();
+            state.lastRenderedOverlayText = null;
+            applyLanguageLabels(detected);
+            updateTrackSelector();
+          }
+        }
+      }
 
       console.info('[YTLR] subtitles loaded:', payload.lang, cues.length, 'cues');
       const groupedCues = buildCueTimeline(cues);
@@ -2410,7 +2471,7 @@
     } else if (type === 'YTLR_NO_TRACK' || type === 'YTLR_NO_ENGLISH_TRACK') {
       console.info('[YTLR] no track for', payload.videoId, payload.lang || '');
       if (state.cues.length === 0 && sidebarStatusEl) {
-        sidebarStatusEl.textContent = `未检测到${langLabel()}字幕轨（可尝试切换语言或点 ↻ 重试）`;
+        sidebarStatusEl.textContent = `${missingTrackLabel()}（可点 ↻ 重试）`;
       }
       updateNativeCaptionHiding();
       renderSidebarCueList();
@@ -2424,7 +2485,8 @@
     stopSyncTimer();
 
     state.videoId = newVideoId;
-    state.lang = currentLang();
+    state.langPref = preferredLang();
+    state.lang = state.langPref;
     state.tracks = [];
     state.selectedVssId = '';
     state.cues = [];
@@ -2447,12 +2509,14 @@
       return;
     }
 
-    console.info('[YTLR] init video:', newVideoId, 'lang:', state.lang);
+    console.info('[YTLR] init video:', newVideoId, 'lang:', requestLang());
     attachPlayerElements();
     if (sidebarStatusEl) {
-      sidebarStatusEl.textContent = `正在加载${langLabel()}字幕...`;
+      sidebarStatusEl.textContent =
+        requestLang() === 'auto' ? '正在自动检测字幕语言...' : `正在加载${langLabel()}字幕...`;
     }
     updateTrackSelector();
+    applyLanguageLabels(currentLang());
 
     const tryAttachAndRequest = (attempt) => {
       if (state.videoId !== newVideoId) return;
@@ -2460,7 +2524,7 @@
       applySettingsToUI();
       postToBridge(attempt === 0 ? 'BRIDGE_READY' : 'REQUEST_SUBTITLES', {
         videoId: newVideoId,
-        lang: currentLang(),
+        lang: requestLang(),
         preferredVssId: state.selectedVssId,
         force: attempt >= 3 && !state.domFallbackText
       });
@@ -2481,7 +2545,7 @@
         !state.domFallbackText &&
         sidebarStatusEl
       ) {
-        sidebarStatusEl.textContent = `暂未获取到${langLabel()}字幕（可点 ↻ 重试）`;
+        sidebarStatusEl.textContent = `暂未获取到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕（可点 ↻ 重试）`;
       }
     }, 5500);
   }

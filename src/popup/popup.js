@@ -19,8 +19,12 @@
 
   const SELECT_KEYS = ['triggerMode', 'accent', 'audioEngine', 'fontFamily'];
 
-  function currentLang() {
-    return settings?.sourceLang === 'ja' ? 'ja' : 'en';
+  // With "auto" detection there is no global language, so infer the language of
+  // a saved word from its script (kana/kanji => Japanese).
+  function wordLang(word) {
+    if (settings?.sourceLang === 'ja') return 'ja';
+    if (settings?.sourceLang === 'en') return 'en';
+    return /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]/.test(String(word || '')) ? 'ja' : 'en';
   }
 
   function sendMessage(msg) {
@@ -40,7 +44,7 @@
     window.speechSynthesis.cancel();
     setTimeout(() => {
       const u = new SpeechSynthesisUtterance(word);
-      const lang = currentLang();
+      const lang = wordLang(word);
       u.lang = lang === 'ja' ? 'ja-JP' : settings?.accent === 'uk' ? 'en-GB' : 'en-US';
       u.rate = Number(settings?.speechRate) || 1.0;
       window.speechSynthesis.speak(u);
@@ -55,7 +59,7 @@
     const res = await sendMessage({
       type: 'PLAY_WORD_AUDIO',
       word,
-      lang: currentLang(),
+      lang: wordLang(word),
       accent: settings?.accent || 'us',
       rate: settings?.speechRate || 1.0
     });
@@ -103,12 +107,13 @@
     const syncLangUi = () => {
       if (!accentRow) return;
       // The US/UK distinction only exists for English; Japanese uses ja-JP voices.
-      accentRow.style.opacity = currentLang() === 'ja' ? '0.45' : '';
+      const forcedJa = settings?.sourceLang === 'ja';
+      accentRow.style.opacity = forcedJa ? '0.45' : '';
       const accentSelect = document.getElementById('opt-accent');
-      if (accentSelect) accentSelect.disabled = currentLang() === 'ja';
+      if (accentSelect) accentSelect.disabled = forcedJa;
     };
     if (langEl) {
-      langEl.value = settings.sourceLang || 'en';
+      langEl.value = settings.sourceLang || 'auto';
       langEl.addEventListener('change', async () => {
         settings = await saveSettings({ sourceLang: langEl.value });
         syncLangUi();

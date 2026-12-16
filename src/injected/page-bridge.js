@@ -339,11 +339,49 @@
     };
   }
 
+  function normalizeRequestedLang(value) {
+    return value === 'ja' || value === 'en' ? value : 'auto';
+  }
+
   function isLangTrack(track, lang) {
     const code = (track?.languageCode || '').toLowerCase();
-    const target = lang === 'ja' ? 'ja' : 'en';
-    if (!code) return false;
-    return code === target || code.startsWith(`${target}-`) || code.startsWith(`${target}_`);
+    if (!code || (lang !== 'ja' && lang !== 'en')) return false;
+    return code === lang || code.startsWith(`${lang}-`) || code.startsWith(`${lang}_`);
+  }
+
+  // Heuristics for videos that expose both English and Japanese tracks: use the
+  // page's declared video language, then kana in the title, then track order.
+  function detectPageLang() {
+    try {
+      const meta = document.querySelector('meta[itemprop="inLanguage"]');
+      const content = String(meta?.content || meta?.getAttribute?.('content') || '').toLowerCase();
+      if (content.startsWith('ja')) return 'ja';
+      if (content.startsWith('en')) return 'en';
+    } catch (_e) {}
+    const title = String(document.title || '');
+    if (/[\u3040-\u30FF]/.test(title)) return 'ja';
+    return '';
+  }
+
+  function detectLangFromTracks(tracks) {
+    if (!Array.isArray(tracks) || tracks.length === 0) return '';
+    const hasJa = tracks.some((track) => isLangTrack(track, 'ja'));
+    const hasEn = tracks.some((track) => isLangTrack(track, 'en'));
+    if (hasJa && !hasEn) return 'ja';
+    if (hasEn && !hasJa) return 'en';
+    if (hasJa && hasEn) {
+      const pageLang = detectPageLang();
+      if (pageLang) return pageLang;
+      const firstJa = tracks.findIndex((track) => isLangTrack(track, 'ja'));
+      const firstEn = tracks.findIndex((track) => isLangTrack(track, 'en'));
+      return firstJa >= 0 && (firstEn < 0 || firstJa < firstEn) ? 'ja' : 'en';
+    }
+    return '';
+  }
+
+  function resolveLang(requestedLang, tracks) {
+    if (requestedLang === 'ja' || requestedLang === 'en') return requestedLang;
+    return detectLangFromTracks(tracks) || detectPageLang() || 'en';
   }
 
   function scoreLangTrack(track, lang) {
@@ -424,7 +462,8 @@
     if (!videoId || !Array.isArray(rawTracks)) return;
     const tracks = rawTracks.map(normalizeTrack).filter(Boolean);
     state.tracksByVideo[videoId] = tracks;
-    postToContent('YTLR_TRACKS_FOUND', { videoId, tracks });
+    const detectedLang = detectLangFromTracks(tracks) || detectPageLang();
+    postToContent('YTLR_TRACKS_FOUND', { videoId, tracks, lang: detectedLang });
   }
 
   function getCurrentVideoIdFromUrl() {
@@ -635,15 +674,16 @@
   async function requestSubtitles(videoId, preferredVssId, options) {
     if (!videoId) return;
     const force = Boolean(options?.force);
-    const lang = options?.lang === 'ja' ? 'ja' : 'en';
+    const requestedLang = normalizeRequestedLang(options?.lang);
 
     const tracks = resolveTracks(videoId);
-    if (tracks.length > 0) {
-      postToContent('YTLR_TRACKS_FOUND', { videoId, tracks, lang });
-    } else {
+    if (tracks.length === 0) {
       console.info('[YTLR] no tracks found yet for', videoId);
       return;
     }
+
+    const lang = resolveLang(requestedLang, tracks);
+    postToContent('YTLR_TRACKS_FOUND', { videoId, tracks, lang });
 
     const bestTrack = pickBestTrack(tracks, preferredVssId, lang);
     if (!bestTrack) {
@@ -779,23 +819,26 @@
     const { type, payload } = event.data;
     if (type === 'BRIDGE_READY') {
       const videoId = payload?.videoId || getCurrentVideoIdFromUrl();
-      const lang = payload?.lang === 'ja' ? 'ja' : 'en';
+      const requestedLang = normalizeRequestedLang(payload?.lang);
       if (videoId) {
         const tracks = resolveTracks(videoId);
         if (tracks.length > 0) {
+          const lang = resolveLang(requestedLang, tracks);
           postToContent('YTLR_TRACKS_FOUND', { videoId, tracks, lang });
-        }
-        const cachedLatest = state.cuesByKey[latestKey(videoId, lang)];
-        if (cachedLatest) {
-          postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
+          const cachedLatest = state.cuesByKey[latestKey(videoId, lang)];
+          if (cachedLatest) {
+            postToContent('YTLR_SUBTITLES_LOADED', cachedLatest);
+          } else {
+            requestSubtitles(videoId, payload?.preferredVssId, { lang: requestedLang });
+          }
         } else {
-          requestSubtitles(videoId, payload?.preferredVssId, { lang });
+          requestSubtitles(videoId, payload?.preferredVssId, { lang: requestedLang });
         }
       }
     } else if (type === 'REQUEST_SUBTITLES') {
       requestSubtitles(payload?.videoId || getCurrentVideoIdFromUrl(), payload?.preferredVssId, {
         force: Boolean(payload?.force),
-        lang: payload?.lang === 'ja' ? 'ja' : 'en'
+        lang: normalizeRequestedLang(payload?.lang)
       });
     }
   });

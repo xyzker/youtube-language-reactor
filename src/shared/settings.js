@@ -51,13 +51,16 @@
 
   // Subtitle languages the extension can teach. The translation side is always
   // Simplified Chinese, so only the source (original subtitle) language varies.
+  // "auto" detects English vs Japanese from the video's caption tracks.
   const SOURCE_LANGS = Object.freeze([
+    { id: 'auto', label: '自动检测', shortLabel: '自动', speechLang: 'en-US', name: 'Auto' },
     { id: 'en', label: '英语 (English)', shortLabel: '英', speechLang: 'en-US', name: 'English' },
     { id: 'ja', label: '日语 (日本語)', shortLabel: '日', speechLang: 'ja-JP', name: 'Japanese' }
   ]);
 
   function normalizeSourceLang(value) {
-    return value === 'ja' ? 'ja' : 'en';
+    if (value === 'ja' || value === 'en') return value;
+    return 'auto';
   }
 
   function getSourceLang(id) {
@@ -69,13 +72,16 @@
   function trackMatchesLang(languageCode, langId) {
     const code = String(languageCode || '').toLowerCase();
     const target = normalizeSourceLang(langId);
-    if (!code) return false;
+    if (!code || target === 'auto') return false;
     return code === target || code.startsWith(`${target}-`) || code.startsWith(`${target}_`);
   }
 
+  const SETTINGS_VERSION = 2;
+
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
-    sourceLang: 'en', // 'en' (English subtitles) | 'ja' (Japanese subtitles)
+    settingsVersion: SETTINGS_VERSION,
+    sourceLang: 'auto', // 'auto' (detect per video) | 'en' | 'ja'
     skipAds: true,
     skipSponsors: true,
     triggerMode: 'hover', // 'hover' (hover + click) | 'click' (click only)
@@ -111,7 +117,15 @@
   }
 
   function mergeSettings(raw) {
-    const merged = Object.assign({}, DEFAULT_SETTINGS, raw && typeof raw === 'object' ? raw : {});
+    const rawSettings = raw && typeof raw === 'object' ? raw : {};
+    const merged = Object.assign({}, DEFAULT_SETTINGS, rawSettings);
+    // Version 1 stored a manual sourceLang ('en'/'ja'). Migrate those users to
+    // automatic per-video detection; explicit choices made after the upgrade are
+    // kept because they carry the new settingsVersion.
+    if (Number(rawSettings.settingsVersion || 0) < SETTINGS_VERSION) {
+      merged.sourceLang = 'auto';
+    }
+    merged.settingsVersion = SETTINGS_VERSION;
     merged.sourceLang = normalizeSourceLang(merged.sourceLang);
     merged.subtitlePosition = normalizeSubtitlePosition(merged.subtitlePosition);
     return merged;

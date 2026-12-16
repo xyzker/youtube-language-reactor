@@ -4,7 +4,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 
 ## Features
 
-- **Two learning languages**: switch between **English → 中文** and **日本語 → 中文** in the popup, or with the `英→中 / 日→中` button in the sidebar header. The chosen language decides which YouTube caption track is loaded (English subtitles for English, Japanese subtitles for Japanese), how subtitle text is split into words, and which dictionary is used.
+- **Automatic language detection**: English → 中文 and 日本語 → 中文 are detected automatically from each video's caption tracks, with no sidebar language switch. The detected language decides which YouTube caption track is loaded, how subtitle text is split into words, and which dictionary is used. A manual override (英语 / 日语) is still available in the popup if needed.
 - **Interactive Original Subtitles on YouTube**:
   - Automatically loads subtitles in the selected language (`json3` / `vtt` / `xml` timedtext interception, direct track fetch, and live DOM fallback) across normal, theater, and fullscreen modes.
   - Neighbouring caption fragments are merged into lines roughly three-fifths of the player width, so subtitles read as sentences instead of two-word stubs; one/two-word fragments are absorbed into their neighbours. Japanese lines stop at `。`, ignore spaces when joining, and are measured in characters.
@@ -54,7 +54,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 3. Click **Load unpacked** and select this folder:
    `D:\project\youtube-language-reactor`
 4. Open any YouTube video with English or Japanese subtitles (e.g., `https://www.youtube.com/watch?v=...`).
-5. For a Japanese video, click the `英→中` button in the sidebar header so it reads `日→中`, or set **学习语言** to 日语 in the popup. The setting applies immediately without a page reload.
+5. The extension detects English or Japanese subtitles automatically for each video (the sidebar title shows the detected language, e.g. `Language Reactor · 日→中`). If needed, you can force a language with **学习语言** in the popup; changes apply immediately without a page reload.
 
 ## Japanese mode notes
 
