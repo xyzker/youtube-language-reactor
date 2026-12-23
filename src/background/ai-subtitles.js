@@ -4,7 +4,6 @@
 
 export const AI_SUBTITLE_MODELS = Object.freeze([
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash',
   'gemini-flash-latest'
 ]);
 
