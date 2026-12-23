@@ -163,6 +163,59 @@
     }
   }
 
+  async function updateGeminiKeyStatus() {
+    const statusEl = document.getElementById('geminiKey-status');
+    const clearBtn = document.getElementById('btn-clearGeminiKey');
+    const res = await sendMessage({ type: 'AI_KEY_GET_STATUS' });
+    const configured = Boolean(res?.ok && res.configured);
+    if (statusEl) {
+      statusEl.textContent = configured
+        ? '已保存 Gemini API Key（仅保存在本机浏览器）'
+        : '尚未设置 Gemini API Key';
+      statusEl.classList.toggle('ai-key-ok', configured);
+    }
+    if (clearBtn) clearBtn.disabled = !configured;
+    return configured;
+  }
+
+  function bindAiKeyUi() {
+    const input = document.getElementById('opt-geminiKey');
+    const saveBtn = document.getElementById('btn-saveGeminiKey');
+    const clearBtn = document.getElementById('btn-clearGeminiKey');
+    const statusEl = document.getElementById('geminiKey-status');
+
+    saveBtn?.addEventListener('click', async () => {
+      const key = String(input?.value || '').trim();
+      if (!key) {
+        if (statusEl) statusEl.textContent = '请先粘贴 Gemini API Key 再保存。';
+        input?.focus();
+        return;
+      }
+      const res = await sendMessage({ type: 'AI_KEY_SET', key });
+      if (res?.ok) {
+        if (input) input.value = '';
+        await updateGeminiKeyStatus();
+      } else if (statusEl) {
+        statusEl.textContent = '保存失败，请重试。';
+      }
+    });
+
+    clearBtn?.addEventListener('click', async () => {
+      await sendMessage({ type: 'AI_KEY_CLEAR' });
+      if (input) input.value = '';
+      await updateGeminiKeyStatus();
+    });
+
+    input?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveBtn?.click();
+      }
+    });
+
+    updateGeminiKeyStatus();
+  }
+
   function renderVocabList() {
     const listEl = document.getElementById('vocab-list');
     const countEl = document.getElementById('vocab-count');
@@ -294,6 +347,7 @@
     setupTabs();
     settings = await loadSettings();
     bindSettingsUI();
+    bindAiKeyUi();
 
     const vocabRes = await sendMessage({ type: 'GET_VOCAB' });
     vocabList = Array.isArray(vocabRes?.list) ? vocabRes.list : [];
@@ -301,6 +355,10 @@
 
     document.getElementById('vocab-search')?.addEventListener('input', renderVocabList);
     document.getElementById('vocab-export')?.addEventListener('click', exportVocabCsv);
+
+    if (location.hash === '#ai-settings') {
+      setTimeout(() => document.getElementById('ai-settings')?.scrollIntoView({ block: 'nearest' }), 60);
+    }
 
     if (chrome?.storage?.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {

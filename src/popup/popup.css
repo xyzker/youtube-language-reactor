@@ -158,6 +158,35 @@ body {
   text-decoration: underline;
 }
 
+.ai-key-row {
+  align-items: stretch;
+  gap: 6px;
+}
+
+.ai-key-input {
+  flex: 1;
+  min-width: 0;
+  background: #1e273b;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+  outline: none;
+}
+
+.ai-key-input:focus {
+  border-color: #38bdf8;
+}
+
+.ai-key-row .btn-secondary {
+  flex-shrink: 0;
+}
+
+#geminiKey-status.ai-key-ok {
+  color: #86efac;
+}
+
 .select {
   max-width: 175px;
   background: #1e273b;

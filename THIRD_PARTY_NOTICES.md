@@ -18,6 +18,18 @@ example sentences.
 None of this content is redistributed with the extension; results are cached in
 `chrome.storage.local` on the user's machine only.
 
+## AI subtitles (Google Gemini)
+
+The optional AI subtitle feature sends only the public YouTube watch URL and
+the requested 5-minute time range to Google's Gemini API
+(`generativelanguage.googleapis.com`) using the user's own API key. Gemini
+returns generated subtitle lines, which are cached locally in
+`chrome.storage.local`. No audio or video is downloaded or stored by this
+extension. Use of Gemini is subject to Google's terms and the free-tier limits
+of the user's Google AI Studio account; this project is not affiliated with
+Google. The prompt structure and chunking approach were adapted from the
+author's other project, `dual-sub-replay`.
+
 ## SponsorBlock
 
 Sponsor segment data is provided by the SponsorBlock community database

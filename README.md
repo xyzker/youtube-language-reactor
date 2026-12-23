@@ -25,6 +25,11 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - **Side Transcript Panel**:
   - Time-synced scrollable transcript of the selected language next to the video.
   - Click any timestamp to jump there, search keywords, switch subtitle tracks, or toggle bilingual Chinese line translation.
+- **AI Subtitles for videos without captions (Gemini)**:
+  - When a public English or Japanese video has no usable YouTube captions, the transcript panel offers **用 AI 生成字幕**.
+  - Uses your own free Gemini API key, entered in the popup under **AI 字幕（Gemini）**; only the public YouTube link is sent to Google Gemini.
+  - Generates the whole video in 5-minute parts starting from the playing position, showing the first lines as soon as the first part returns; later parts arrive in the background and are saved locally (`chrome.storage.local`, newest 100 videos), so reopening the video asks Gemini nothing and an unfinished track resumes by itself.
+  - The AI track works like any other subtitle track (transcript, overlay, translation, word lookup, saved words) and appears as **AI 字幕（Gemini）** in the track selector alongside YouTube tracks. Only videos spoken/sung in English or Japanese are supported; other languages get a clear message.
 - **Vocabulary Book & Export**:
   - Bookmark words (`☆ / ★` or press `R` while viewing a definition) right from the popup card and export saved words as CSV (with UTF-8 BOM for Excel/Anki).
   - Saved words are underlined in the subtitle overlay and transcript. Saved **phrases** get one continuous underline across all of their words (spaces, punctuation, and line wraps included).
@@ -55,6 +60,17 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
    `D:\project\youtube-language-reactor`
 4. Open any YouTube video with English or Japanese subtitles (e.g., `https://www.youtube.com/watch?v=...`).
 5. The extension detects English or Japanese subtitles automatically for each video (the sidebar title shows the detected language, e.g. `Language Reactor · 日→中`). If needed, you can force a language with **学习语言** in the popup; changes apply immediately without a page reload.
+6. Optional: for videos with no captions, paste a free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) into the popup's **AI 字幕（Gemini）** field, then click **用 AI 生成字幕** in the transcript panel.
+
+## AI subtitles (Gemini) notes
+
+- The feature is intentionally offered only when no usable English/Japanese caption track is found (or when a saved AI track exists for the video), so YouTube's own captions are always preferred. You can still switch between the saved AI track and YouTube tracks in the track selector.
+- Requests go only to `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` with the `x-goog-api-key` header. The body follows Gemini's video-understanding format: `file_data.file_uri` = `https://www.youtube.com/watch?v=<videoId>`, `video_metadata` offsets per 5-minute part, `fps: 0.2`, `mediaResolution: MEDIA_RESOLUTION_LOW`, and a JSON response schema of `{ language, lines: [{ start, end, text }] }`.
+- Models are tried in turn: `gemini-flash-lite-latest`, `gemini-2.5-flash`, then `gemini-flash-latest`. A busy/unknown/limited model hands the part to the next one; an invalid key, unavailable video (private/paid/age-restricted) or unsupported language stops with its own message. Parts are asked sequentially, with at most one request in flight.
+- The prompt asks for original-language subtitles (songs/lyrics included), not translations. Videos mainly spoken in another language should return an empty list with that language's code and are reported as unsupported. `language` must be `en` or `ja`, and lines for languages with their own writing system are checked against that script before they are used.
+- The Gemini API key is stored unencrypted in `chrome.storage.local` on this machine only, is never included in exports, and is sent only to `generativelanguage.googleapis.com`. Clearing the key in the popup removes it. A key's free quota and availability are controlled by Google.
+- "Free" refers to Google AI Studio's free tier; limits and model availability may change. This extension is not affiliated with Google.
+- AI-made tracks are plain cues without word timings; word lookup/pronunciation and line translation work on the generated text exactly as on YouTube captions.
 
 ## Japanese mode notes
 
@@ -68,17 +84,19 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 
 - `manifest.json` — Chrome Extension Manifest V3 configuration
 - `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge (picks the track for the selected language); also wraps Skip-button click listeners so YouTube's own handler accepts the ad-skip click
+- `src/shared/ai-subtitles.js` — AI subtitle part scheduling/merging helpers and user-facing problem messages (content script)
+- `src/background/ai-subtitles.js` — Gemini video-understanding request builder, reply/time parser and model fallback (ES module)
 - `src/content/tokenizer.js` — Language-aware tokenizer (English words/contractions, Japanese segmenter words) plus phrase helpers
 - `src/shared/ja-lang.js` — Japanese word segmentation (`Intl.Segmenter` + conjugated-tail joining) and conjugation stripping (`食べました → 食べる`)
 - `src/content/cue-group.js` — Merges short caption fragments into subtitle lines ~3/5 of the player width (sentence-aware, skips long pauses, absorbs 1-2 word orphans; Japanese joins without spaces and breaks at `。`)
-- `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, and transcript sidebar
+- `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, transcript sidebar, and AI subtitle flow/card
 - `src/content/ad-skip.js` — Video ad mute/16x/trusted-click and SponsorBlock sponsor-segment skipping
 - `src/content/styles.css` — Dark-themed overlay, tooltip, sidebar, and skip-note styling
-- `src/background/background.js` — Extension service worker & vocabulary storage
+- `src/background/background.js` — Extension service worker, vocabulary storage, Gemini API key and AI subtitle cache/messages
 - `src/background/sponsor-service.js` — Privacy-preserving SponsorBlock API client and in-memory cache
 - `src/background/dictionary-service.js` — Multi-source lookups: English→Chinese (Youdao EC, Google, dictionaryapi.dev, offline core dict) and Japanese→Chinese (Youdao 日汉 `jc`, Youdao suggest headwords, Google `ja→zh-CN`), plus phonetics/readings and caching
 - `src/background/lemmatizer.js` — English inflection & contraction normalization
 - `src/background/mini-dict.js` — Offline core English-Chinese dictionary with IPA
 - `src/offscreen/offscreen.html`, `src/offscreen/offscreen.js` — MV3 Offscreen audio playback
-- `src/popup/popup.html`, `src/popup/popup.css`, `src/popup/popup.js` — Settings & vocabulary manager
+- `src/popup/popup.html`, `src/popup/popup.css`, `src/popup/popup.js` — Settings (including the Gemini API key field) & vocabulary manager
 - `src/shared/settings.js` — Shared default configuration & storage helpers

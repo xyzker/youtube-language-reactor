@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "YouTube Language Reactor (EN/JA → 中文)",
-  "version": "1.3.0",
-  "description": "YouTube subtitle viewer with phrase lookup, IPA/kana readings, Chinese meanings, pronunciation, transcript sidebar, and ad/sponsor skipping. Works with English and Japanese original subtitles.",
+  "version": "1.4.0",
+  "description": "YouTube subtitle viewer with phrase lookup, IPA/kana readings, Chinese meanings, pronunciation, transcript sidebar, ad/sponsor skipping, and optional Gemini AI subtitles for videos without captions.",
   "permissions": [
     "storage",
-    "offscreen"
+    "offscreen",
+    "unlimitedStorage"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
@@ -13,7 +14,8 @@
     "https://dict.youdao.com/*",
     "https://translate.googleapis.com/*",
     "https://api.mymemory.translated.net/*",
-    "https://sponsor.ajay.app/*"
+    "https://sponsor.ajay.app/*",
+    "https://generativelanguage.googleapis.com/*"
   ],
   "background": {
     "service_worker": "src/background/background.js",
@@ -54,6 +56,7 @@
       "js": [
         "src/shared/settings.js",
         "src/shared/ja-lang.js",
+        "src/shared/ai-subtitles.js",
         "src/content/tokenizer.js",
         "src/content/cue-group.js",
         "src/content/main.js"

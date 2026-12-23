@@ -17,6 +17,8 @@
     normalizeSelectedPhrase,
     renderTokenizedFragment
   } = globalThis.YTLR_TOKENIZER;
+  const AI = globalThis.YTLR_AI;
+  const AI_TRACK_VALUE = AI.AI_TRACK_VALUE;
 
   const BRIDGE_SOURCE = 'YTLR_BRIDGE';
   const CONTENT_SOURCE = 'YTLR_CONTENT';
@@ -38,6 +40,18 @@
     lastRenderedOverlayCn: null,
     lineTranslations: new Map(),
     pendingLineTranslations: new Set(),
+    aiTrack: null,
+    aiSelected: false,
+    aiUserChosen: false,
+    aiEligible: false,
+    aiWorking: false,
+    aiProblem: null,
+    aiProblemDetail: '',
+    aiProgress: { doneMs: 0, totalMs: null },
+    aiKeyConfigured: false,
+    aiRunToken: 0,
+    aiRequestId: '',
+    aiRetryNote: '',
     savedWords: new Set(),
     dictCache: new Map(),
     cueRowElements: [],
@@ -72,6 +86,7 @@
   let playerBtnEl = null;
   let sidebarEl = null;
   let sidebarStatusEl = null;
+  let aiPanelEl = null;
   let trackSelectEl = null;
   let searchInputEl = null;
   let cueListEl = null;
@@ -1670,6 +1685,459 @@
     playerBtnEl.classList.toggle('ytlr-btn-on', Boolean(state.settings?.enabled));
   }
 
+  // ==================== AI Subtitles (Gemini) ====================
+  const AI_PART_MS = AI.PART_MS;
+  const AI_SHOW_AHEAD_MS = 10 * 60_000;
+  const AI_RETRY_WAITS_MS = [30_000, 60_000, 120_000];
+
+  function delayMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function getVideoDurationMs() {
+    const duration = Number(videoEl?.duration);
+    return Number.isFinite(duration) && duration > 0 ? Math.round(duration * 1000) : null;
+  }
+
+  function getCurrentPositionMs() {
+    return Math.max(0, Math.round((Number(videoEl?.currentTime) || 0) * 1000));
+  }
+
+  function aiCues(track) {
+    return AI.mergeCues(track);
+  }
+
+  function stopAiSubtitles() {
+    state.aiRunToken += 1;
+    state.aiWorking = false;
+    state.aiRetryNote = '';
+    if (state.aiRequestId) {
+      const requestId = state.aiRequestId;
+      state.aiRequestId = '';
+      sendRuntimeMessage({ type: 'AI_SUBTITLE_CANCEL', requestId });
+    }
+  }
+
+  function applyAiKeyConfigured(configured) {
+    const changed = configured !== state.aiKeyConfigured;
+    state.aiKeyConfigured = configured;
+    const wasKeyProblem = state.aiProblem === 'NO_KEY' || state.aiProblem === 'INVALID_KEY';
+    if (configured && wasKeyProblem) {
+      state.aiProblem = null;
+      state.aiProblemDetail = '';
+      if (state.cues.length === 0) renderSidebarCueList();
+      updateAiStatusText();
+    }
+    renderAiPanel();
+    if (configured && changed && wasKeyProblem && state.aiEligible && state.cues.length === 0 && !state.aiWorking) {
+      startAiSubtitles({ userChosen: true });
+    }
+  }
+
+  async function refreshAiKeyStatus() {
+    const res = await sendRuntimeMessage({ type: 'AI_KEY_GET_STATUS' });
+    if (!res?.ok) return;
+    applyAiKeyConfigured(Boolean(res.configured));
+  }
+
+  function updateAiProgress(track, endMs) {
+    const doneCount = Object.keys(track?.parts || {}).length;
+    const made = doneCount * AI_PART_MS;
+    state.aiProgress = {
+      doneMs: endMs != null ? Math.min(made, endMs) : made,
+      totalMs: endMs != null ? endMs : null
+    };
+  }
+
+  function updateAiStatusText() {
+    if (!sidebarStatusEl) return;
+    if (state.aiSelected && state.cues.length > 0) {
+      const label = currentLang() === 'ja' ? '日本語' : 'English';
+      let suffix = '';
+      if (state.aiWorking) suffix = ' · 生成中';
+      else if (state.aiProblem) suffix = ' · 部分未完成';
+      else if (state.aiTrack && !state.aiTrack.complete) suffix = ' · 未完成';
+      sidebarStatusEl.textContent = `${label} (AI 字幕) · ${state.cues.length} 句${suffix}`;
+    } else if (state.aiWorking) {
+      sidebarStatusEl.textContent = 'AI 正在生成字幕…';
+    } else if (state.aiProblem) {
+      sidebarStatusEl.textContent = 'AI 字幕生成失败';
+    } else if (state.aiEligible && state.cues.length === 0) {
+      sidebarStatusEl.textContent = `${missingTrackLabel()}（可使用 AI 生成字幕）`;
+    }
+  }
+
+  function showAiTrackCues(track, { userChosen = true } = {}) {
+    if (!track || track.videoId !== state.videoId) return;
+    const lang = AI.normalizeLang(track.language);
+    const pref = preferredLang();
+    if (!lang || (pref && pref !== lang)) return;
+    const previousLang = state.lang;
+    state.aiSelected = true;
+    if (userChosen) state.aiUserChosen = true;
+    state.domFallbackText = '';
+    if (previousLang !== lang) {
+      state.lang = lang;
+      state.lineTranslations.clear();
+      state.pendingLineTranslations.clear();
+      state.lastRenderedOverlayText = null;
+      applyLanguageLabels(lang);
+    }
+    const cues = aiCues(track);
+    state.cues = cues.length > 0 ? buildCueTimeline(cues) : [];
+    state.activeCueIndex = -1;
+    updateTrackSelector();
+    updateNativeCaptionHiding();
+    renderSidebarCueList();
+    syncSubtitle();
+    updateAiStatusText();
+    renderAiPanel();
+  }
+
+  function applyAiTrack(track, { userChosen = true, resume = true } = {}) {
+    if (!track || track.videoId !== state.videoId) return;
+    const lang = AI.normalizeLang(track.language);
+    const pref = preferredLang();
+    if (!lang) return;
+    if (pref && pref !== lang) {
+      state.aiSelected = false;
+      state.aiUserChosen = false;
+      state.aiProblem = 'LANG_MISMATCH';
+      state.aiProblemDetail = lang;
+      updateAiStatusText();
+      renderAiPanel();
+      return;
+    }
+    showAiTrackCues(track, { userChosen });
+    if (resume && !track.complete && !state.aiWorking) startAiSubtitles({ userChosen });
+  }
+
+  function finishAiFailure(problem, detail) {
+    state.aiWorking = false;
+    state.aiRequestId = '';
+    state.aiRetryNote = '';
+    state.aiProblem = problem;
+    state.aiProblemDetail = detail || '';
+    if (state.cues.length === 0) {
+      state.aiSelected = false;
+      state.aiUserChosen = false;
+      updateTrackSelector();
+      updateNativeCaptionHiding();
+      renderSidebarCueList();
+    }
+    updateAiStatusText();
+    renderAiPanel();
+  }
+
+  function maybeShowSavedAiTrack() {
+    const track = state.aiTrack;
+    if (!state.aiEligible || state.aiSelected || !track || state.videoId !== track.videoId) return false;
+    if (state.cues.length > 0 || state.domFallbackText) return false;
+    const lang = AI.normalizeLang(track.language);
+    const pref = preferredLang();
+    if (!lang || (pref && pref !== lang)) return false;
+    if (aiCues(track).length === 0) return false;
+    showAiTrackCues(track, { userChosen: false });
+    if (!track.complete && !state.aiWorking) startAiSubtitles({ userChosen: false });
+    return true;
+  }
+
+  function markAiEligible() {
+    if (!state.videoId) return;
+    state.aiEligible = true;
+    if (!maybeShowSavedAiTrack()) {
+      if (!state.aiSelected && state.cues.length === 0) renderSidebarCueList();
+      renderAiPanel();
+    }
+    refreshAiKeyStatus();
+  }
+
+  async function loadSavedAiTrack(videoId) {
+    const res = await sendRuntimeMessage({ type: 'AI_SUBTITLE_GET', videoId });
+    if (state.videoId !== videoId || state.aiWorking || state.aiSelected) return;
+    const track = res?.ok && res.track && res.track.videoId === videoId ? res.track : null;
+    const lang = track ? AI.normalizeLang(track.language) : '';
+    state.aiTrack = track && lang ? { ...track, language: lang } : null;
+    updateTrackSelector();
+    if (!maybeShowSavedAiTrack()) {
+      if (state.aiEligible && state.cues.length === 0) renderSidebarCueList();
+      renderAiPanel();
+    }
+  }
+
+  async function startAiSubtitles({ userChosen = true } = {}) {
+    if (!state.videoId || state.aiWorking) return;
+    const videoId = state.videoId;
+    const runToken = ++state.aiRunToken;
+    if (userChosen) state.aiUserChosen = true;
+    state.aiWorking = true;
+    state.aiProblem = null;
+    state.aiProblemDetail = '';
+    state.aiRetryNote = '';
+    state.aiSelected = true;
+    renderAiPanel();
+    updateAiStatusText();
+
+    try {
+      let track = state.aiTrack && state.aiTrack.videoId === videoId ? state.aiTrack : null;
+      if (!track) {
+        const res = await sendRuntimeMessage({ type: 'AI_SUBTITLE_GET', videoId });
+        if (state.videoId !== videoId || state.aiRunToken !== runToken) return;
+        track =
+          res?.ok && res.track && res.track.videoId === videoId
+            ? { ...res.track, language: AI.normalizeLang(res.track.language) }
+            : null;
+      }
+      if (!track) track = { videoId, language: '', parts: {}, endMs: null, complete: false };
+      const pref = preferredLang();
+      const existingLang = AI.normalizeLang(track.language);
+      if (existingLang) {
+        track.language = existingLang;
+        if (pref && pref !== existingLang) {
+          finishAiFailure('LANG_MISMATCH', existingLang);
+          return;
+        }
+      }
+      if (track.complete) {
+        if (aiCues(track).length > 0) {
+          state.aiTrack = track;
+          state.aiWorking = false;
+          showAiTrackCues(track, { userChosen });
+          return;
+        }
+        // A saved empty "no speech" result can be tried again after a new tap.
+        track = { videoId, language: track.language || '', parts: {}, endMs: getVideoDurationMs(), complete: false };
+      }
+
+      state.aiTrack = track;
+      let endMs = Number.isFinite(track.endMs) && track.endMs >= 0 ? track.endMs : getVideoDurationMs();
+      if (endMs != null) track.endMs = endMs;
+      const firstBase = AI.partStart(getCurrentPositionMs());
+      const first = endMs != null && firstBase >= endMs ? 0 : firstBase;
+
+      updateAiProgress(track, endMs);
+      let retryIndex = 0;
+      let showingCues = aiCues(track).length > 0;
+      if (showingCues) {
+        showAiTrackCues(track, { userChosen });
+      } else {
+        renderSidebarCueList();
+        updateAiStatusText();
+        renderAiPanel();
+      }
+
+      while (state.videoId === videoId && state.aiRunToken === runToken && state.aiSelected) {
+        const done = new Set(
+          Object.keys(track.parts || {})
+            .map(Number)
+            .filter(Number.isFinite)
+        );
+        const start = AI.nextPart(first, done, endMs);
+        if (start == null) break;
+        updateAiProgress(track, endMs);
+        renderAiPanel();
+        const requestId = `ai-${videoId}-${start}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        state.aiRequestId = requestId;
+        const res = await sendRuntimeMessage({
+          type: 'AI_SUBTITLE_PART',
+          requestId,
+          videoId,
+          startMs: start,
+          endMs: start + AI_PART_MS
+        });
+        if (state.aiRequestId === requestId) state.aiRequestId = '';
+        if (state.videoId !== videoId || state.aiRunToken !== runToken) return;
+        if (!res || !res.ok) {
+          const problem = res?.problem || 'FAILED';
+          if (problem === 'CANCELLED') return;
+          if (
+            showingCues &&
+            (problem === 'LIMIT' || problem === 'BUSY' || problem === 'NETWORK') &&
+            retryIndex < AI_RETRY_WAITS_MS.length
+          ) {
+            const waitMs = AI_RETRY_WAITS_MS[retryIndex++];
+            state.aiRetryNote = `${Math.round(waitMs / 1000)} 秒后重试`;
+            renderAiPanel();
+            await delayMs(waitMs);
+            if (state.videoId !== videoId || state.aiRunToken !== runToken) return;
+            state.aiRetryNote = '';
+            continue;
+          }
+          finishAiFailure(problem, res?.detail || '');
+          return;
+        }
+        retryIndex = 0;
+        state.aiRetryNote = '';
+        if (res.kind === 'pastEnd') {
+          endMs = start;
+          track.endMs = start;
+          state.aiTrack = { ...track };
+        } else if (res.kind === 'written') {
+          const lang = AI.normalizeLang(res.language);
+          if (!lang) {
+            finishAiFailure('UNSUPPORTED_LANG', res.rawLanguage || res.language || '');
+            return;
+          }
+          if (pref && pref !== lang) {
+            finishAiFailure('LANG_MISMATCH', lang);
+            return;
+          }
+          if (!track.language) track.language = lang;
+          track.parts = Object.assign({}, track.parts, {
+            [String(start)]: Array.isArray(res.cues) ? res.cues : []
+          });
+          track.endMs = endMs != null ? endMs : track.endMs != null ? track.endMs : null;
+          track = { ...track, updatedAt: Date.now() };
+          state.aiTrack = track;
+          await sendRuntimeMessage({ type: 'AI_SUBTITLE_SAVE', videoId, track });
+          if (state.videoId !== videoId || state.aiRunToken !== runToken) return;
+          const nowHasCues = aiCues(track).length > 0;
+          if (!showingCues && nowHasCues) {
+            showingCues = true;
+            showAiTrackCues(track, { userChosen });
+          } else if (showingCues && start <= getCurrentPositionMs() + AI_SHOW_AHEAD_MS) {
+            showAiTrackCues(track, { userChosen });
+          } else {
+            updateTrackSelector();
+            updateAiStatusText();
+            renderAiPanel();
+          }
+        }
+      }
+      if (state.videoId !== videoId || state.aiRunToken !== runToken) return;
+      if (!state.aiSelected) return;
+      track.complete = true;
+      track.endMs = endMs != null ? endMs : track.endMs != null ? track.endMs : null;
+      state.aiTrack = track;
+      state.aiWorking = false;
+      state.aiRequestId = '';
+      state.aiRetryNote = '';
+      await sendRuntimeMessage({ type: 'AI_SUBTITLE_SAVE', videoId, track });
+      if (state.videoId !== videoId || state.aiRunToken !== runToken) return;
+      if (aiCues(track).length === 0) {
+        finishAiFailure('NO_SPEECH', '');
+        return;
+      }
+      state.aiProblem = null;
+      showAiTrackCues(track, { userChosen });
+    } catch (error) {
+      if (state.videoId === videoId && state.aiRunToken === runToken) {
+        console.warn('[YTLR] AI subtitles failed:', error?.message || error);
+        finishAiFailure('FAILED', String(error?.message || error));
+      }
+    }
+  }
+
+  function renderAiPanel() {
+    if (!aiPanelEl) return;
+    const visible =
+      Boolean(state.videoId) &&
+      (state.aiWorking || Boolean(state.aiProblem) || (state.aiEligible && state.cues.length === 0));
+    aiPanelEl.classList.toggle('ytlr-hidden', !visible);
+    clearChildren(aiPanelEl);
+    if (!visible) return;
+
+    const title = document.createElement('div');
+    title.className = 'ytlr-ai-title';
+    const text = document.createElement('div');
+    text.className = 'ytlr-ai-text';
+    const actions = document.createElement('div');
+    actions.className = 'ytlr-ai-actions';
+
+    const appendButton = (label, primary, onClick) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ytlr-ai-btn${primary ? '' : ' ytlr-ai-btn-secondary'}`;
+      btn.textContent = label;
+      btn.addEventListener('click', onClick);
+      actions.appendChild(btn);
+    };
+
+    if (state.aiWorking) {
+      title.textContent = 'AI 正在生成字幕…';
+      const progress = state.aiProgress || { doneMs: 0, totalMs: null };
+      text.textContent =
+        progress.totalMs != null
+          ? `已处理 ${formatTimestamp(progress.doneMs)} / ${formatTimestamp(progress.totalMs)}`
+          : `已处理 ${formatTimestamp(progress.doneMs)}`;
+      const bar = document.createElement('div');
+      bar.className = 'ytlr-ai-bar';
+      const fill = document.createElement('i');
+      const percent = progress.totalMs
+        ? Math.max(2, Math.min(100, (progress.doneMs / progress.totalMs) * 100))
+        : 8;
+      fill.style.width = `${percent}%`;
+      bar.appendChild(fill);
+      aiPanelEl.appendChild(title);
+      aiPanelEl.appendChild(text);
+      aiPanelEl.appendChild(bar);
+      if (state.aiRetryNote) {
+        const note = document.createElement('div');
+        note.className = 'ytlr-ai-note';
+        note.textContent = `${state.aiRetryNote}…`;
+        aiPanelEl.appendChild(note);
+      }
+      return;
+    }
+
+    if (state.aiProblem) {
+      title.textContent = 'AI 字幕生成失败';
+      title.classList.add('ytlr-ai-error');
+      text.textContent = AI.problemMessage(state.aiProblem, state.aiProblemDetail);
+      const problem = state.aiProblem;
+      if (problem === 'NO_KEY' || problem === 'INVALID_KEY') {
+        appendButton('去填写 API Key', true, () => sendRuntimeMessage({ type: 'OPEN_AI_SETTINGS' }));
+      } else if (problem !== 'UNSUPPORTED_LANG' && problem !== 'LANG_MISMATCH') {
+        appendButton('重试', true, () => {
+          state.aiProblem = null;
+          state.aiProblemDetail = '';
+          startAiSubtitles({ userChosen: true });
+        });
+      }
+      if (state.cues.length > 0) {
+        appendButton('关闭', false, () => {
+          state.aiProblem = null;
+          state.aiProblemDetail = '';
+          updateAiStatusText();
+          renderAiPanel();
+        });
+      }
+      aiPanelEl.appendChild(title);
+      aiPanelEl.appendChild(text);
+      if (actions.childElementCount > 0) aiPanelEl.appendChild(actions);
+      const note = document.createElement('div');
+      note.className = 'ytlr-ai-note';
+      note.textContent = '仅支持英语/日语视频；只把公开视频链接发给 Google Gemini。';
+      aiPanelEl.appendChild(note);
+      return;
+    }
+
+    // Eligible (no usable YouTube captions) and no AI work yet.
+    title.textContent = '用 AI 生成字幕';
+    if (!state.aiKeyConfigured) {
+      text.textContent =
+        '这个视频没有可用的英语/日语字幕。配置免费的 Gemini API Key 后，AI 可以听视频并写出原文字幕。';
+      const hint = document.createElement('div');
+      hint.className = 'ytlr-ai-note';
+      hint.textContent = '点击浏览器工具栏的插件图标 → 设置 → AI 字幕（Gemini）填写免费 Key。';
+      appendButton('去填写 API Key', true, () => sendRuntimeMessage({ type: 'OPEN_AI_SETTINGS' }));
+      aiPanelEl.appendChild(title);
+      aiPanelEl.appendChild(text);
+      aiPanelEl.appendChild(hint);
+      aiPanelEl.appendChild(actions);
+    } else {
+      text.textContent = '这个视频没有可用的英语/日语字幕。AI 可以听视频并写出原文字幕。';
+      appendButton('用 AI 生成字幕', true, () => startAiSubtitles({ userChosen: true }));
+      aiPanelEl.appendChild(title);
+      aiPanelEl.appendChild(text);
+      aiPanelEl.appendChild(actions);
+    }
+    const note = document.createElement('div');
+    note.className = 'ytlr-ai-note';
+    note.textContent = '仅支持英语/日语视频；每 5 分钟一段，只把公开视频链接发给 Google Gemini。';
+    aiPanelEl.appendChild(note);
+  }
+
   // ==================== Side Transcript Panel ====================
   function buildSidebar() {
     if (!sidebarEl) {
@@ -1711,6 +2179,19 @@
       reloadBtn.title = '重新获取字幕';
       reloadBtn.addEventListener('click', () => {
         if (!state.videoId) return;
+        if (state.aiSelected || state.aiProblem) {
+          if (state.aiWorking) return;
+          state.aiProblem = null;
+          state.aiProblemDetail = '';
+          const track = state.aiTrack && state.aiTrack.videoId === state.videoId ? state.aiTrack : null;
+          if (track && aiCues(track).length > 0) {
+            showAiTrackCues(track, { userChosen: state.aiUserChosen });
+            if (!track.complete) startAiSubtitles({ userChosen: state.aiUserChosen });
+          } else {
+            startAiSubtitles({ userChosen: true });
+          }
+          return;
+        }
         if (sidebarStatusEl) {
           sidebarStatusEl.textContent =
             requestLang() === 'auto' ? '正在重新检测并获取字幕...' : `正在重新获取${langLabel()}字幕...`;
@@ -1757,9 +2238,25 @@
       trackSelectEl.className = 'ytlr-sb-select';
       trackSelectEl.title = '选择字幕轨道';
       trackSelectEl.addEventListener('change', () => {
-        state.selectedVssId = trackSelectEl.value;
+        const value = trackSelectEl.value;
+        if (value === AI_TRACK_VALUE) {
+          if (state.aiTrack) applyAiTrack(state.aiTrack, { userChosen: true, resume: true });
+          return;
+        }
+        stopAiSubtitles();
+        state.aiSelected = false;
+        state.aiUserChosen = false;
+        state.aiEligible = false;
+        state.aiProblem = null;
+        state.aiProblemDetail = '';
+        state.selectedVssId = value;
         state.cues = [];
         state.activeCueIndex = -1;
+        if (sidebarStatusEl) sidebarStatusEl.textContent = `正在加载${langLabel()}字幕...`;
+        updateTrackSelector();
+        updateNativeCaptionHiding();
+        renderSidebarCueList();
+        renderAiPanel();
         postToBridge('REQUEST_SUBTITLES', {
           videoId: state.videoId,
           lang: requestLang(),
@@ -1802,6 +2299,10 @@
       controls.appendChild(row2);
       sidebarEl.appendChild(controls);
 
+      aiPanelEl = document.createElement('div');
+      aiPanelEl.className = 'ytlr-ai-panel ytlr-hidden';
+      sidebarEl.appendChild(aiPanelEl);
+
       // Cue List
       cueListEl = document.createElement('div');
       cueListEl.className = 'ytlr-cue-list';
@@ -1814,6 +2315,7 @@
       );
       attachWordDelegation(cueListEl);
       sidebarEl.appendChild(cueListEl);
+      renderAiPanel();
     }
 
     mountSidebarIntoSecondary();
@@ -1836,8 +2338,13 @@
 
     const lang = currentLang();
     const list = state.tracks.filter((t) => trackMatchesLang(t.languageCode, lang));
+    const pref = preferredLang();
+    const aiLang = state.aiTrack ? AI.normalizeLang(state.aiTrack.language) : '';
+    const aiAvailable = Boolean(
+      aiLang && (!pref || pref === aiLang) && aiCues(state.aiTrack).length > 0
+    );
 
-    if (list.length === 0) {
+    if (list.length === 0 && !aiAvailable) {
       const opt = document.createElement('option');
       opt.value = '';
       opt.textContent = `暂无${langLabel(lang)}字幕轨`;
@@ -1851,10 +2358,17 @@
       const opt = document.createElement('option');
       opt.value = track.vssId || track.languageCode;
       opt.textContent = track.name || track.languageCode;
-      if (track.vssId === state.selectedVssId) {
+      if (!state.aiSelected && track.vssId === state.selectedVssId) {
         opt.selected = true;
       }
       trackSelectEl.appendChild(opt);
+    }
+    if (aiAvailable) {
+      const aiOpt = document.createElement('option');
+      aiOpt.value = AI_TRACK_VALUE;
+      aiOpt.textContent = 'AI 字幕（Gemini）';
+      if (state.aiSelected) aiOpt.selected = true;
+      trackSelectEl.appendChild(aiOpt);
     }
   }
 
@@ -1915,7 +2429,11 @@
       empty.textContent =
         state.domFallbackText
           ? '正在使用实时屏幕字幕识别（可直接在视频底部字幕上悬停或点击查词）。'
-          : `当前视频暂未检测到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
+          : state.aiWorking
+            ? 'AI 正在生成字幕，请稍候…'
+            : state.aiEligible || state.aiSelected
+              ? '当前视频暂时没有可用的英语/日语字幕。可以使用上方的 AI 生成字幕。'
+              : `当前视频暂未检测到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
       cueListEl.appendChild(empty);
       return;
     }
@@ -2175,6 +2693,17 @@
     if (lastLangSwitch.lang === request && now - lastLangSwitch.at < 1200) return;
     lastLangSwitch = { lang: request, at: now };
 
+    stopAiSubtitles();
+    state.aiTrack = null;
+    state.aiSelected = false;
+    state.aiUserChosen = false;
+    state.aiEligible = false;
+    state.aiProblem = null;
+    state.aiProblemDetail = '';
+    state.aiProgress = { doneMs: 0, totalMs: null };
+    state.aiRetryNote = '';
+    const videoId = state.videoId;
+
     state.lang = preferredLang();
     state.tracks = [];
     state.selectedVssId = '';
@@ -2191,6 +2720,7 @@
     renderSidebarCueList();
     if (overlayEl) overlayEl.classList.add('ytlr-hidden');
 
+    renderAiPanel();
     if (!state.videoId) return;
     if (sidebarStatusEl) {
       sidebarStatusEl.textContent =
@@ -2202,6 +2732,12 @@
       preferredVssId: '',
       force: true
     });
+    loadSavedAiTrack(videoId);
+    setTimeout(() => {
+      if (state.videoId === videoId && state.cues.length === 0 && !state.domFallbackText) {
+        markAiEligible();
+      }
+    }, 5500);
   }
 
   function applySettingsToUI() {
@@ -2388,6 +2924,15 @@
     if (type === 'YTLR_TRACKS_FOUND') {
       state.tracks = Array.isArray(payload.tracks) ? payload.tracks : [];
       console.info('[YTLR] tracks found:', state.tracks.length, state.tracks.map((t) => t.languageCode));
+      if (state.aiSelected) {
+        if (!state.selectedVssId && state.tracks.length > 0) {
+          const langTracks = state.tracks.filter((t) => trackMatchesLang(t.languageCode, currentLang()));
+          const chosen = langTracks.find((t) => !t.isAuto) || langTracks[0];
+          if (chosen) state.selectedVssId = chosen.vssId || chosen.languageCode;
+        }
+        updateTrackSelector();
+        return;
+      }
 
       // In auto mode the bridge resolves the language from the available tracks.
       const pref = preferredLang();
@@ -2427,6 +2972,20 @@
       const cues = Array.isArray(payload.cues) ? payload.cues : [];
       if (cues.length === 0) return;
 
+      if (state.aiSelected) {
+        if (state.aiUserChosen) return;
+        // A saved AI track restored automatically gives way to a real YouTube track.
+        stopAiSubtitles();
+        state.aiSelected = false;
+        state.aiUserChosen = false;
+        state.aiEligible = false;
+        state.aiProblem = null;
+        state.aiProblemDetail = '';
+        state.lang = preferredLang();
+        updateTrackSelector();
+        renderAiPanel();
+      }
+
       const pref = preferredLang();
       const incomingLang = String(payload.lang || '');
       // Manual override: only show subtitles in the chosen language. Auto mode:
@@ -2460,21 +3019,28 @@
       console.info('[YTLR] subtitles grouped:', groupedCues.length, 'lines');
       state.cues = groupedCues;
       state.domFallbackText = '';
+      state.aiEligible = false;
       state.activeCueIndex = -1;
       if (sidebarStatusEl) {
         const label = trackMatchesLang(incomingLang, 'ja') ? '日本語' : trackMatchesLang(incomingLang, 'en') ? 'English' : incomingLang;
         sidebarStatusEl.textContent = `${label}${payload.isAuto ? ' (自动)' : ''} · ${groupedCues.length} 句`;
       }
       updateNativeCaptionHiding();
+      renderAiPanel();
       renderSidebarCueList();
       syncSubtitle();
     } else if (type === 'YTLR_NO_TRACK' || type === 'YTLR_NO_ENGLISH_TRACK') {
       console.info('[YTLR] no track for', payload.videoId, payload.lang || '');
-      if (state.cues.length === 0 && sidebarStatusEl) {
+      if (state.aiSelected) {
+        renderAiPanel();
+        return;
+      }
+      if (state.cues.length === 0 && sidebarStatusEl && !state.aiProblem) {
         sidebarStatusEl.textContent = `${missingTrackLabel()}（可点 ↻ 重试）`;
       }
       updateNativeCaptionHiding();
       renderSidebarCueList();
+      if (state.cues.length === 0) markAiEligible();
     }
   });
 
@@ -2483,6 +3049,16 @@
     finishOverlayDrag(false);
     hideTooltip(false);
     stopSyncTimer();
+    stopAiSubtitles();
+    state.aiTrack = null;
+    state.aiSelected = false;
+    state.aiUserChosen = false;
+    state.aiEligible = false;
+    state.aiProblem = null;
+    state.aiProblemDetail = '';
+    state.aiProgress = { doneMs: 0, totalMs: null };
+    state.aiRetryNote = '';
+    renderAiPanel();
 
     state.videoId = newVideoId;
     state.langPref = preferredLang();
@@ -2504,6 +3080,7 @@
     updateNativeCaptionHiding();
 
     if (!newVideoId) {
+      renderAiPanel();
       if (overlayEl) overlayEl.classList.add('ytlr-hidden');
       if (sidebarEl) sidebarEl.classList.add('ytlr-hidden');
       return;
@@ -2517,6 +3094,7 @@
     }
     updateTrackSelector();
     applyLanguageLabels(currentLang());
+    loadSavedAiTrack(newVideoId);
 
     const tryAttachAndRequest = (attempt) => {
       if (state.videoId !== newVideoId) return;
@@ -2542,10 +3120,12 @@
       if (
         state.videoId === newVideoId &&
         state.cues.length === 0 &&
-        !state.domFallbackText &&
-        sidebarStatusEl
+        !state.domFallbackText
       ) {
-        sidebarStatusEl.textContent = `暂未获取到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕（可点 ↻ 重试）`;
+        if (!state.aiSelected && !state.aiProblem && sidebarStatusEl) {
+          sidebarStatusEl.textContent = `暂未获取到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕（可点 ↻ 重试）`;
+        }
+        markAiEligible();
       }
     }, 5500);
   }
@@ -2699,6 +3279,9 @@
         state.savedWords = new Set(list.map((v) => v.word?.toLowerCase()).filter(Boolean));
         refreshSavedWordMarks();
       }
+      if (changes[AI.KEY_STORAGE_KEY]) {
+        applyAiKeyConfigured(Boolean(changes[AI.KEY_STORAGE_KEY].newValue));
+      }
     });
   }
 
@@ -2716,6 +3299,10 @@
     window.addEventListener('yt-navigate-finish', checkRouteChange);
     window.addEventListener('popstate', checkRouteChange);
     setInterval(checkRouteChange, 900);
+    window.addEventListener('focus', () => {
+      if (state.aiEligible || state.aiProblem) refreshAiKeyStatus();
+    });
+    refreshAiKeyStatus();
 
     const initialId = getWatchVideoId();
     if (initialId) {

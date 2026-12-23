@@ -195,6 +195,25 @@
             </div>
           </div>
         </div>
+
+        <div class="group" id="ai-settings">
+          <div class="row">
+            <div class="label-col">
+              <div class="label">AI 字幕（Gemini）</div>
+              <div class="desc">遇到没有英语/日语字幕的公开视频时，可用 Google Gemini 听视频并生成原文字幕。需要自己的免费 Gemini API Key（可在 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> 获取）；Key 只保存在本机浏览器，生成时只把视频链接发给 Google。</div>
+            </div>
+          </div>
+          <div class="row ai-key-row">
+            <input type="password" id="opt-geminiKey" class="ai-key-input" placeholder="粘贴 Gemini API Key（AIza...）" autocomplete="off" spellcheck="false">
+            <button type="button" id="btn-saveGeminiKey" class="btn-secondary btn-compact">保存</button>
+            <button type="button" id="btn-clearGeminiKey" class="btn-secondary btn-compact">清除</button>
+          </div>
+          <div class="row">
+            <div class="label-col">
+              <div class="desc" id="geminiKey-status">尚未设置 Gemini API Key</div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section id="tab-vocab" class="tab-panel">
