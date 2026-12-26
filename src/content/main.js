@@ -58,6 +58,7 @@
     filteredCueIndices: null,
     searchQuery: '',
     sidebarCollapsed: false,
+    fullscreenSidebarOpen: false,
     manualScrollUntil: 0,
     tooltip: {
       visible: false,
@@ -180,6 +181,16 @@
       },
       '*'
     );
+  }
+
+  // The page bridge intercepts YouTube's T (theater mode) shortcut while the
+  // player is fullscreen, and asks us to toggle the transcript panel instead.
+  let lastFullscreenShortcutEnabled = null;
+  function syncFullscreenShortcutSetting(enabled) {
+    const next = Boolean(enabled);
+    if (next === lastFullscreenShortcutEnabled) return;
+    lastFullscreenShortcutEnabled = next;
+    postToBridge('SET_FULLSCREEN_SHORTCUT_ENABLED', { enabled: next });
   }
 
   function getWatchVideoId() {
@@ -1592,7 +1603,11 @@
       sbBtn.title = '显示/隐藏右侧字幕栏';
       sbBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        toggleSetting('showSidebar');
+        if (document.fullscreenElement) {
+          toggleFullscreenSidebar();
+        } else {
+          toggleSetting('showSidebar');
+        }
       });
 
       const resetBtn = document.createElement('button');
@@ -2322,8 +2337,83 @@
     applySettingsToUI();
   }
 
+  function isFullscreenSidebarVisible() {
+    return Boolean(
+      state.fullscreenSidebarOpen && document.fullscreenElement && sidebarEl && state.videoId
+    );
+  }
+
+  function updateFullscreenSidebarChrome(fsPanelVisible = isFullscreenSidebarVisible()) {
+    document.documentElement.classList.toggle('ytlr-fs-panel-open', fsPanelVisible);
+    overlayBoxEl
+      ?.querySelector('.ytlr-mini-sb')
+      ?.classList.toggle(
+        'ytlr-active',
+        fsPanelVisible || (!document.fullscreenElement && Boolean(state.settings?.showSidebar))
+      );
+  }
+
+  function openFullscreenSidebar() {
+    const fsEl = document.fullscreenElement;
+    if (!fsEl) return;
+    if (!sidebarEl) buildSidebar();
+    if (!sidebarEl || !state.videoId) return;
+
+    state.fullscreenSidebarOpen = true;
+    state.sidebarCollapsed = false;
+    sidebarEl.classList.remove('ytlr-collapsed');
+    const collapseBtn = sidebarEl.querySelector('.ytlr-sb-collapse-btn');
+    if (collapseBtn) collapseBtn.textContent = '收起';
+
+    // The same sidebar element is reused; while fullscreen stays active only
+    // its visibility changes, so opening/closing does not rebuild or reflow
+    // the normal secondary column.
+    sidebarEl.classList.add('ytlr-fullscreen-panel');
+    sidebarEl.classList.remove('ytlr-hidden');
+    if (sidebarEl.parentElement !== fsEl) {
+      fsEl.appendChild(sidebarEl);
+    }
+    updateFullscreenSidebarChrome(true);
+    requestAnimationFrame(() => {
+      if (state.fullscreenSidebarOpen && isFullscreenSidebarVisible()) {
+        scrollToActiveCue(true);
+      }
+    });
+  }
+
+  function closeFullscreenSidebar() {
+    if (
+      !state.fullscreenSidebarOpen &&
+      !sidebarEl?.classList.contains('ytlr-fullscreen-panel')
+    ) {
+      return;
+    }
+    state.fullscreenSidebarOpen = false;
+    if (sidebarEl) {
+      sidebarEl.classList.remove('ytlr-fullscreen-panel');
+      if (document.fullscreenElement) {
+        // Stay inside the fullscreen element (hidden) so the next T press is instant.
+        sidebarEl.classList.add('ytlr-hidden');
+      } else {
+        if (state.videoId) mountSidebarIntoSecondary();
+        sidebarEl.classList.toggle('ytlr-hidden', !state.settings?.showSidebar || !state.videoId);
+      }
+    }
+    updateFullscreenSidebarChrome(false);
+  }
+
+  function toggleFullscreenSidebar() {
+    if (!document.fullscreenElement) return;
+    if (state.fullscreenSidebarOpen) {
+      closeFullscreenSidebar();
+    } else {
+      openFullscreenSidebar();
+    }
+  }
+
   function mountSidebarIntoSecondary() {
     if (!sidebarEl || !state.videoId) return;
+    if (isFullscreenSidebarVisible()) return;
     const secondary =
       document.querySelector('ytd-watch-flexy #secondary-inner') ||
       document.querySelector('ytd-watch-flexy #secondary');
@@ -2744,6 +2834,8 @@
     const s = state.settings;
     if (!s) return;
 
+    syncFullscreenShortcutSetting(s.enabled);
+
     const pref = preferredLang();
     const langChanged = state.langPref !== pref;
     state.langPref = pref;
@@ -2765,14 +2857,22 @@
     updateNativeCaptionHiding();
 
     // Mini buttons inside overlay
+    const fsPanelVisible = isFullscreenSidebarVisible();
+    updateFullscreenSidebarChrome(fsPanelVisible);
     overlayBoxEl?.querySelector('.ytlr-mini-cn')?.classList.toggle('ytlr-active', Boolean(s.showLineTranslation));
     overlayBoxEl?.querySelector('.ytlr-mini-pause')?.classList.toggle('ytlr-active', Boolean(s.autoPauseOnHover));
-    overlayBoxEl?.querySelector('.ytlr-mini-sb')?.classList.toggle('ytlr-active', Boolean(s.showSidebar));
 
     // Sidebar visibility & controls
     if (sidebarEl) {
       sidebarEl.style.setProperty('--ytlr-font-family', fontStack);
-      sidebarEl.classList.toggle('ytlr-hidden', !s.showSidebar || !state.videoId);
+      const fsMounted = Boolean(
+        document.fullscreenElement && sidebarEl.parentElement === document.fullscreenElement
+      );
+      const sidebarVisible = fsMounted
+        ? fsPanelVisible
+        : Boolean(s.showSidebar && state.videoId);
+      sidebarEl.classList.toggle('ytlr-fullscreen-panel', fsPanelVisible);
+      sidebarEl.classList.toggle('ytlr-hidden', !sidebarVisible);
       const enBtn = sidebarEl.querySelector('.ytlr-sb-enable-btn');
       if (enBtn) {
         enBtn.textContent = s.enabled ? '已开启' : '已关闭';
@@ -2919,6 +3019,13 @@
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data || event.data.source !== BRIDGE_SOURCE) return;
     const { type, payload } = event.data;
+
+    if (type === 'YTLR_FULLSCREEN_SIDEBAR_TOGGLE') {
+      if (!state.settings?.enabled) return;
+      toggleFullscreenSidebar();
+      return;
+    }
+
     if (!payload || payload.videoId !== state.videoId) return;
 
     if (type === 'YTLR_TRACKS_FOUND') {
@@ -3046,6 +3153,9 @@
 
   // ==================== Navigation & Lifecycle ====================
   function resetForVideo(newVideoId) {
+    if (state.fullscreenSidebarOpen || sidebarEl?.classList.contains('ytlr-fullscreen-panel')) {
+      closeFullscreenSidebar();
+    }
     finishOverlayDrag(false);
     hideTooltip(false);
     stopSyncTimer();
@@ -3195,6 +3305,22 @@
   );
 
   document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) {
+      state.fullscreenSidebarOpen = false;
+      if (sidebarEl) {
+        sidebarEl.classList.remove('ytlr-fullscreen-panel');
+        if (state.videoId) mountSidebarIntoSecondary();
+        sidebarEl.classList.toggle('ytlr-hidden', !state.settings?.showSidebar || !state.videoId);
+      }
+    } else if (sidebarEl && state.videoId) {
+      const fsEl = document.fullscreenElement;
+      if (sidebarEl.parentElement !== fsEl) {
+        // Pre-mount hidden so the first T press is instant too.
+        if (!state.fullscreenSidebarOpen) sidebarEl.classList.add('ytlr-hidden');
+        fsEl.appendChild(sidebarEl);
+      }
+    }
+    updateFullscreenSidebarChrome();
     scheduleOverlayReposition();
     if (tooltipEl && state.tooltip.visible) {
       ensureTooltipEl();

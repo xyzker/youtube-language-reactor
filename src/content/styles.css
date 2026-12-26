@@ -595,6 +595,41 @@ html.ytlr-is-dragging * {
   display: none !important;
 }
 
+/* Fullscreen: the transcript panel is moved inside the fullscreen element and
+   docked to the right edge instead of the page's secondary column. */
+.ytlr-sidebar.ytlr-fullscreen-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  width: clamp(280px, 28vw, 400px);
+  height: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-left: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 0;
+  background: rgba(17, 21, 31, 0.97);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.55);
+  z-index: 130;
+}
+
+.ytlr-sidebar.ytlr-fullscreen-panel .ytlr-cue-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+/* Keep the overlaid subtitle centered in the area left of the panel. */
+html.ytlr-fs-panel-open .ytlr-overlay:not(.ytlr-custom-pos) {
+  left: calc((100% - clamp(280px, 28vw, 400px)) / 2);
+  max-width: min(94%, calc(100% - clamp(280px, 28vw, 400px) - 24px));
+}
+
 .ytlr-sb-header {
   display: flex;
   align-items: center;

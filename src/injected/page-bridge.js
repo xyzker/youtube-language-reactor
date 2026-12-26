@@ -24,6 +24,59 @@
   const origElementRemoveEventListener = HTMLElement.prototype.removeEventListener;
   const skipListenerWrappers = new WeakMap();
 
+  // Keep YouTube's T (theater mode) shortcut from leaving fullscreen. When the
+  // extension is enabled, the content script shows/hides the subtitle panel on
+  // the right instead. Registered at document_start so it runs before YouTube.
+  let fullscreenShortcutEnabled = false;
+
+  function isEditableKeyTarget(target) {
+    const candidates = [document.activeElement, target];
+    try {
+      if (typeof target?.composedPath === 'function') {
+        const path = target.composedPath();
+        if (Array.isArray(path) && path.length > 0) candidates.push(path[0]);
+      }
+    } catch (_err) {}
+    return candidates.some((el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      return Boolean(el.isContentEditable);
+    });
+  }
+
+  function isFullscreenTheaterKey(event) {
+    if (!fullscreenShortcutEnabled) return false;
+    if (!document.fullscreenElement) return false;
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+    if (String(event.key || '').toLowerCase() !== 't') return false;
+    return !isEditableKeyTarget(event.target);
+  }
+
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!isFullscreenTheaterKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (event.repeat) return;
+      postToContent('YTLR_FULLSCREEN_SIDEBAR_TOGGLE', {});
+    },
+    true
+  );
+
+  window.addEventListener(
+    'keyup',
+    (event) => {
+      if (!isFullscreenTheaterKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+
   function isSkipButtonElement(element) {
     if (!element || element.nodeType !== 1 || !element.classList) return false;
     return SKIP_BUTTON_CLASSES.some((className) => element.classList.contains(className));
@@ -840,6 +893,8 @@
         force: Boolean(payload?.force),
         lang: normalizeRequestedLang(payload?.lang)
       });
+    } else if (type === 'SET_FULLSCREEN_SHORTCUT_ENABLED') {
+      fullscreenShortcutEnabled = Boolean(payload?.enabled);
     }
   });
 })();

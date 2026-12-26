@@ -37,6 +37,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - `A`: Previous subtitle cue
   - `S`: Repeat current subtitle cue
   - `D`: Next subtitle cue
+  - `T` (fullscreen): Toggle the right subtitle panel without leaving fullscreen
   - `R`: Add/remove the current word or selected phrase in the vocabulary book (when the dictionary card is open)
   - `Esc`: Close dictionary card
 - **Ad & Sponsor Skipping** (both on by default, toggle in the popup):
