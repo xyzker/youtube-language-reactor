@@ -51,15 +51,16 @@
 
   // Subtitle languages the extension can teach. The translation side is always
   // Simplified Chinese, so only the source (original subtitle) language varies.
-  // "auto" detects English vs Japanese from the video's caption tracks.
+  // "auto" detects English, Japanese or Korean from the video's caption tracks.
   const SOURCE_LANGS = Object.freeze([
     { id: 'auto', label: '自动检测', shortLabel: '自动', speechLang: 'en-US', name: 'Auto' },
     { id: 'en', label: '英语 (English)', shortLabel: '英', speechLang: 'en-US', name: 'English' },
-    { id: 'ja', label: '日语 (日本語)', shortLabel: '日', speechLang: 'ja-JP', name: 'Japanese' }
+    { id: 'ja', label: '日语 (日本語)', shortLabel: '日', speechLang: 'ja-JP', name: 'Japanese' },
+    { id: 'ko', label: '韩语 (한국어)', shortLabel: '韩', speechLang: 'ko-KR', name: 'Korean' }
   ]);
 
   function normalizeSourceLang(value) {
-    if (value === 'ja' || value === 'en') return value;
+    if (value === 'ja' || value === 'en' || value === 'ko') return value;
     return 'auto';
   }
 
@@ -76,12 +77,20 @@
     return code === target || code.startsWith(`${target}-`) || code.startsWith(`${target}_`);
   }
 
+  // The supported source language a track code belongs to, or ''.
+  function detectLangFromCode(languageCode) {
+    if (trackMatchesLang(languageCode, 'ja')) return 'ja';
+    if (trackMatchesLang(languageCode, 'ko')) return 'ko';
+    if (trackMatchesLang(languageCode, 'en')) return 'en';
+    return '';
+  }
+
   const SETTINGS_VERSION = 2;
 
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     settingsVersion: SETTINGS_VERSION,
-    sourceLang: 'auto', // 'auto' (detect per video) | 'en' | 'ja'
+    sourceLang: 'auto', // 'auto' (detect per video) | 'en' | 'ja' | 'ko'
     skipAds: true,
     skipSponsors: true,
     triggerMode: 'hover', // 'hover' (hover + click) | 'click' (click only)
@@ -161,6 +170,7 @@
     normalizeSourceLang,
     getSourceLang,
     trackMatchesLang,
+    detectLangFromCode,
     normalizeSubtitlePosition,
     mergeSettings,
     loadSettings,

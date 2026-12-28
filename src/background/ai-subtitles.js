@@ -55,14 +55,14 @@ class AiSubtitleReplyException extends Error {
  */
 const AI_SUBTITLE_PROMPT =
   'Write subtitles for everything spoken or sung in this video, in the language that is spoken or sung. Do not translate. ' +
-  'Only videos spoken or sung in English or Japanese are supported: write the lines only when that language is English or Japanese. ' +
+  'Only videos spoken or sung in English, Japanese or Korean are supported: write the lines only when that language is English, Japanese or Korean. ' +
   "If the video is mainly spoken in another language, return an empty lines list and set language to that spoken language's BCP-47 code (for example es). " +
   'Song lyrics count: write each sung line. ' +
   'Each line has at most about 12 words and its start and end time as MM:SS.mmm (minutes:seconds.milliseconds) ' +
   'counted from the start of the whole video. Leave out music without words, sound descriptions and silence. ' +
   "Write the words you hear in that language's own writing system; never copy text shown on screen, " +
   'such as subtitles in another language. ' +
-  'language is the spoken language as a BCP-47 code such as en, ja or es.';
+  'language is the spoken language as a BCP-47 code such as en, ja, ko or es.';
 
 /** The Gemini generateContent body for one part: the video's address, the part, and the reply's shape. */
 export function aiSubtitleRequestBody(videoId, startMs, endMs) {
@@ -334,6 +334,7 @@ export function normalizeSupportedLang(language) {
     .toLowerCase()
     .split(/[-_]/)[0];
   if (base === 'en' || base === 'eng' || base === 'english') return 'en';
+  if (base === 'ko' || base === 'kor' || base === 'korean' || base === '한국어') return 'ko';
   if (base === 'ja' || base === 'jp' || base === 'jpn' || base === 'japanese' || base === '日本語') return 'ja';
   return '';
 }

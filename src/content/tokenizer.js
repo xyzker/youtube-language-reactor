@@ -1,21 +1,28 @@
 (function (global) {
   'use strict';
 
-  // Two subtitle languages are supported: English (space separated words) and
+  // Three subtitle languages are supported: English (space separated words),
   // Japanese (no spaces, so words come from ICU segmentation plus a kana-tail
-  // un-merger for conjugated forms). Everything in this module takes a `lang`
-  // argument and falls back to English so existing call sites keep working.
+  // un-merger for conjugated forms) and Korean (spaced eojeols split by ICU).
+  // Everything in this module takes a `lang` argument and falls back to English
+  // so existing call sites keep working.
 
   const WORD_RE = /([A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*)/g;
   const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
   const MAX_PHRASE_CHARS = 300;
 
   function normalizeLang(lang) {
-    return lang === 'ja' ? 'ja' : 'en';
+    if (lang === 'ja') return 'ja';
+    if (lang === 'ko') return 'ko';
+    return 'en';
   }
 
   function getJa() {
     return global.YTLR_JA || null;
+  }
+
+  function getKo() {
+    return global.YTLR_KO || null;
   }
 
   function normalizeLookupWord(raw) {
@@ -95,9 +102,36 @@
     return tokens;
   }
 
+  // ==================== Korean ====================
+  function tokenizeKorean(text) {
+    const ko = getKo();
+    const tokens = [];
+    if (!ko) return tokenizeEnglish(text);
+    const segments = ko.segmentWords(text);
+
+    for (const segment of segments) {
+      const value = segment.text;
+      if (!value) continue;
+      if (segment.word) {
+        const normalized = ko.normalizeWord(value);
+        if (normalized) {
+          tokens.push({ type: 'word', value, normalized });
+        } else {
+          tokens.push({ type: 'text', value });
+        }
+      } else {
+        tokens.push({ type: 'text', value });
+      }
+    }
+    return tokens;
+  }
+
   function tokenizeText(text, lang) {
     if (!text || typeof text !== 'string') return [];
-    return normalizeLang(lang) === 'ja' ? tokenizeJapanese(text) : tokenizeEnglish(text);
+    const langId = normalizeLang(lang);
+    if (langId === 'ja') return tokenizeJapanese(text);
+    if (langId === 'ko') return tokenizeKorean(text);
+    return tokenizeEnglish(text);
   }
 
   function renderTokenizedFragment(text, options) {
@@ -126,10 +160,15 @@
   // ==================== Phrase helpers ====================
   function splitPhraseWords(text, lang) {
     if (!text || typeof text !== 'string') return [];
-    if (normalizeLang(lang) === 'ja') {
+    const langId = normalizeLang(lang);
+    if (langId === 'ja') {
       const ja = getJa();
       if (!ja) return [];
       return ja.splitWords(text);
+    }
+    if (langId === 'ko') {
+      const ko = getKo();
+      return ko ? ko.splitWords(text) : [];
     }
     const matches = text.match(PHRASE_WORD_RE) || [];
     const words = [];
@@ -142,21 +181,28 @@
 
   function countPhraseWords(text, lang) {
     if (!text) return 0;
-    if (normalizeLang(lang) === 'ja') {
+    const langId = normalizeLang(lang);
+    if (langId === 'ja') {
       const ja = getJa();
       return ja ? ja.countWords(text) : String(text).trim().length > 0 ? 1 : 0;
+    }
+    if (langId === 'ko') {
+      const ko = getKo();
+      return ko ? ko.countWords(text) : String(text).trim().split(/\s+/).filter(Boolean).length;
     }
     const matches = String(text).match(PHRASE_WORD_RE);
     return matches ? matches.length : 0;
   }
 
   // Drag-selected text: English keeps letters/digits, punctuation is trimmed.
-  // Japanese may not drop its script, so only edge punctuation and spacing go.
+  // Japanese and Korean may not drop their script, so only edge punctuation
+  // and spacing go.
   function normalizeSelectedPhrase(raw, lang) {
-    if (normalizeLang(lang) === 'ja') {
-      const ja = getJa();
+    const langId = normalizeLang(lang);
+    if (langId === 'ja' || langId === 'ko') {
+      const helper = langId === 'ja' ? getJa() : getKo();
       const str = String(raw || '');
-      if (ja) return ja.normalizePhrase(str);
+      if (helper) return helper.normalizePhrase(str);
       return str.replace(/\s+/g, ' ').trim();
     }
     return String(raw || '')

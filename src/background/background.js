@@ -1,5 +1,6 @@
 import {
   buildYoudaoJaVoiceUrl,
+  buildYoudaoKoVoiceUrl,
   buildYoudaoVoiceUrl,
   lookupPhrase,
   lookupWord,
@@ -64,14 +65,19 @@ async function handlePlayWordAudio(msg) {
   if (!ready) return { ok: false };
 
   const isJa = msg.lang === 'ja';
-  const word = isJa
+  const isKo = msg.lang === 'ko';
+  const word = isJa || isKo
     ? String(msg.word || '').trim()
     : String(msg.word || '').trim().toLowerCase();
   const accent = msg.accent === 'uk' ? 'uk' : 'us';
   const urls = [];
   if (msg.audioUrl) urls.push(msg.audioUrl);
   if (word) {
-    const dictUrl = isJa ? buildYoudaoJaVoiceUrl(word) : buildYoudaoVoiceUrl(word, accent);
+    const dictUrl = isKo
+      ? buildYoudaoKoVoiceUrl(word)
+      : isJa
+        ? buildYoudaoJaVoiceUrl(word)
+        : buildYoudaoVoiceUrl(word, accent);
     if (dictUrl && !urls.includes(dictUrl)) urls.push(dictUrl);
   }
   if (urls.length === 0) return { ok: false };
@@ -159,7 +165,8 @@ function sanitizeAiTrack(track, videoId) {
     parts[String(start)] = cleaned;
   }
   const rawLanguage = String(track.language || '').trim().toLowerCase();
-  const language = rawLanguage === 'ja' || rawLanguage === 'en' ? rawLanguage : '';
+  const language =
+    rawLanguage === 'ja' || rawLanguage === 'en' || rawLanguage === 'ko' ? rawLanguage : '';
   const rawEnd = track.endMs;
   const endMs = rawEnd != null && Number.isFinite(Number(rawEnd)) && Number(rawEnd) >= 0 ? Math.round(Number(rawEnd)) : null;
   return {
@@ -291,21 +298,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || msg.target === 'offscreen') return false;
 
   if (msg.type === 'LOOKUP_WORD') {
-    lookupWord(msg.word, msg.accent || 'us', msg.lang === 'ja' ? 'ja' : 'en')
+    const lookupLang = msg.lang === 'ja' ? 'ja' : msg.lang === 'ko' ? 'ko' : 'en';
+    lookupWord(msg.word, msg.accent || 'us', lookupLang)
       .then((entry) => sendResponse({ ok: Boolean(entry), entry }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Lookup failed' }));
     return true;
   }
 
   if (msg.type === 'LOOKUP_PHRASE') {
-    lookupPhrase(msg.text, msg.accent || 'us', msg.lang === 'ja' ? 'ja' : 'en')
+    const lookupLang = msg.lang === 'ja' ? 'ja' : msg.lang === 'ko' ? 'ko' : 'en';
+    lookupPhrase(msg.text, msg.accent || 'us', lookupLang)
       .then((entry) => sendResponse({ ok: Boolean(entry), entry }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Phrase lookup failed' }));
     return true;
   }
 
   if (msg.type === 'TRANSLATE_LINE') {
-    translateSubtitleLine(msg.text, msg.lang === 'ja' ? 'ja' : 'en')
+    const lookupLang = msg.lang === 'ja' ? 'ja' : msg.lang === 'ko' ? 'ko' : 'en';
+    translateSubtitleLine(msg.text, lookupLang)
       .then((translation) => sendResponse({ ok: Boolean(translation), translation }))
       .catch(() => sendResponse({ ok: false, translation: '' }));
     return true;

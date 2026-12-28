@@ -6,9 +6,10 @@ Word meanings, readings, pronunciation audio and example sentences are fetched o
 demand from third-party public endpoints; only the hovered word or the single
 subtitle line being translated is sent.
 
-- 有道词典 / Youdao (`dict.youdao.com`): English-Chinese (`ec`) and
-  Japanese-Chinese (`jc`) dictionary entries, the `suggest` headword index, and
-  word pronunciation audio. Dictionary content © 网易有道.
+- 有道词典 / Youdao (`dict.youdao.com`): English-Chinese (`ec`),
+  Japanese-Chinese (`jc`) and Korean-Chinese (`kc`) dictionary entries, the
+  `suggest` headword index, and word pronunciation audio. Dictionary content
+  © 网易有道.
 - Google Translate (`translate.googleapis.com`, unofficial `gtx` endpoint) is
   used as a translation fallback and for bilingual subtitle line translation.
 - MyMemory (`api.mymemory.translated.net`) is a secondary translation fallback.

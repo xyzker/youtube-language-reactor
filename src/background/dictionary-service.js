@@ -1,10 +1,13 @@
 import { CONTRACTION_MAP, getWordCandidates } from './lemmatizer.js';
 import { MINI_DICT } from './mini-dict.js';
 import '../shared/ja-lang.js';
+import '../shared/ko-lang.js';
 
-// Set up by src/shared/ja-lang.js. Used for Japanese de-inflection so an
-// inflected subtitle word (食べました) can be looked up by its dictionary form.
+// Set up by src/shared/ja-lang.js and ko-lang.js. Used for de-inflection so an
+// inflected subtitle word (食べました / 먹었어요) can be looked up by its
+// dictionary form.
 const JA_LANG = globalThis.YTLR_JA || null;
+const KO_LANG = globalThis.YTLR_KO || null;
 
 const CACHE_STORAGE_KEY = 'ytlr_dict_cache';
 const CACHE_VERSION = 3;
@@ -14,9 +17,12 @@ const FETCH_TIMEOUT_MS = 3500;
 const PHRASE_CACHE_PREFIX = 'phrase:';
 const JA_WORD_CACHE_PREFIX = 'ja:';
 const JA_PHRASE_CACHE_PREFIX = 'ja-phrase:';
+const KO_WORD_CACHE_PREFIX = 'ko:';
+const KO_PHRASE_CACHE_PREFIX = 'ko-phrase:';
 const MAX_PHRASE_CHARS = 300;
 const MAX_PHRASE_TERMS_PER_GROUP = 8;
 const MAX_JA_DEINFLECT_CANDIDATES = 3;
+const MAX_KO_DEINFLECT_CANDIDATES = 6;
 const PHRASE_WORD_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+)*/g;
 
 const POS_TAG_SOURCE =
@@ -449,7 +455,7 @@ async function fetchDictionaryApi(word, timeoutMs = FETCH_TIMEOUT_MS) {
 }
 
 async function fetchGoogleDict(text, isSingleWord = true, lang = 'en') {
-  const sl = lang === 'ja' ? 'ja' : 'en';
+  const sl = lang === 'ja' ? 'ja' : lang === 'ko' ? 'ko' : 'en';
   if (!isSingleWord) {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=zh-CN&dt=t&q=${encodeURIComponent(text)}`;
     const json = await fetchJsonWithTimeout(url);
@@ -516,7 +522,7 @@ async function fetchGoogleDict(text, isSingleWord = true, lang = 'en') {
 }
 
 async function fetchMyMemory(text, lang = 'en') {
-  const langpair = lang === 'ja' ? 'ja|zh-CN' : 'en|zh-CN';
+  const langpair = lang === 'ja' ? 'ja|zh-CN' : lang === 'ko' ? 'ko|zh-CN' : 'en|zh-CN';
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${langpair}`;
   const json = await fetchJsonWithTimeout(url);
   const translated = json?.responseData?.translatedText;
@@ -581,6 +587,13 @@ export function buildYoudaoJaVoiceUrl(text) {
   const clean = String(text || '').trim();
   if (!clean) return '';
   return `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(clean)}&le=jap`;
+}
+
+// Youdao's Korean voice endpoint uses le=ko.
+export function buildYoudaoKoVoiceUrl(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(clean)}&le=ko`;
 }
 
 // ==================== Japanese lookups (日 → 中) ====================
@@ -932,8 +945,325 @@ export async function lookupJapanesePhrase(rawText, accent = 'us') {
   return attachPreferredAccent(entry, accent, 'ja-phrase');
 }
 
+// ==================== Korean lookups (한 → 中) ====================
+const MAX_KO_MEANINGS_PER_GROUP = 8;
+
+function normalizeKoText(raw) {
+  if (KO_LANG) return KO_LANG.normalizePhrase(raw);
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectKoStrings(node, out = []) {
+  if (node == null) return out;
+  if (typeof node === 'string') {
+    const text = stripHtmlTags(node).replace(/\s+/g, ' ').trim();
+    if (text) out.push(text);
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectKoStrings(item, out);
+    return out;
+  }
+  if (typeof node === 'object') {
+    if (node.i != null) collectKoStrings(node.i, out);
+    else if (node.l != null) collectKoStrings(node.l, out);
+  }
+  return out;
+}
+
+// Youdao's Korean dictionary wraps meanings with section numbers and sometimes
+// repeats the Korean part-of-speech name as a meaning; keep real Chinese text.
+function cleanKoMeaning(raw) {
+  let text = stripHtmlTags(raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (/^[\dⅠⅡⅢⅣⅤⅥ\s.\-–]+$/.test(text)) return '';
+  if (/^[\uAC00-\uD7AF\s]+$/.test(text)) return '';
+  if (!/[\u4E00-\u9FFF]/.test(text)) return '';
+  text = text.replace(/^\d+\s*[.、)]\s*/, '').trim();
+  return text;
+}
+
+async function fetchYoudaoKo(word) {
+  if (!word) return null;
+  const dicts = encodeURIComponent(
+    JSON.stringify({ count: 12, dicts: [['kc', 'blng_sents_part', 'simple']] })
+  );
+  const url = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(word)}&le=ko&jsonversion=2&client=mobile&dicts=${dicts}`;
+  const json = await fetchJsonWithTimeout(url);
+  if (!json || typeof json !== 'object') return null;
+
+  const allWords = Array.isArray(json?.kc?.word) ? json.kc.word.filter(Boolean) : [];
+  const headword = (item) => readJcValue(item?.['return-phrase']) || '';
+  const exactWords = allWords.filter((item) => headword(item).trim() === word);
+  // Youdao itself resolves some particles (학교에 -> 학교), so the first entry
+  // is still useful when no headword matches the query exactly.
+  const chosen = exactWords.length > 0 ? exactWords : allWords.slice(0, 1);
+
+  const groups = [];
+  for (const entry of chosen) {
+    const trs = Array.isArray(entry?.trs) ? entry.trs : [];
+    for (const trGroup of trs) {
+      const pos = typeof trGroup?.pos === 'string' ? trGroup.pos.trim() : '';
+      const meanings = [];
+      const trList = Array.isArray(trGroup?.tr) ? trGroup.tr : [];
+      for (const trItem of trList) {
+        for (const raw of collectKoStrings(trItem?.l)) {
+          const text = cleanKoMeaning(raw);
+          if (text && !meanings.includes(text)) meanings.push(text);
+        }
+      }
+      if (meanings.length > 0) {
+        groups.push({ pos, meanings: meanings.slice(0, MAX_KO_MEANINGS_PER_GROUP) });
+      }
+    }
+  }
+
+  const chineseMeanings = mergeMeaningGroups(groups);
+  const examples = extractYoudaoExamples(json);
+  if (chineseMeanings.length === 0 && examples.length === 0) return null;
+
+  return {
+    word,
+    matchedWord: headword(chosen[0]) || word,
+    chineseMeanings,
+    examples,
+    originMatched: exactWords.length > 0
+  };
+}
+
+// The suggest index covers headwords missing from the kc dictionary with a
+// short Chinese explanation.
+async function fetchYoudaoSuggestKo(word) {
+  if (!word) return null;
+  const url = `https://dict.youdao.com/suggest?num=5&ver=3.0&doctype=json&cache=false&le=ko&q=${encodeURIComponent(word)}`;
+  const json = await fetchJsonWithTimeout(url);
+  const entries = Array.isArray(json?.data?.entries) ? json.data.entries : [];
+  const exact = entries.find((entry) => String(entry?.entry || '').trim() === word);
+  if (!exact) return null;
+
+  const explain = String(exact.explain || '').trim();
+  if (!explain) return null;
+  const meanings = explain
+    .split(/[;；]+/)
+    .map((part) => part.replace(/^\d+\s*[.、)]\s*/, '').replace(/[。]+$/, '').trim())
+    .filter(Boolean)
+    .slice(0, MAX_KO_MEANINGS_PER_GROUP);
+  if (meanings.length === 0) return null;
+
+  return {
+    word,
+    chineseMeanings: [{ pos: '', meanings }],
+    examples: []
+  };
+}
+
+function koLookupCandidates(word) {
+  const out = [];
+  const push = (value) => {
+    if (!value || value === word || out.includes(value)) return;
+    out.push(value);
+  };
+  if (KO_LANG) {
+    for (const candidate of KO_LANG.deinflect(word)) push(candidate);
+    for (const stem of KO_LANG.stripParticles(word)) push(stem);
+  }
+  return out.slice(0, MAX_KO_DEINFLECT_CANDIDATES);
+}
+
+export async function lookupKoreanWord(rawWord, accent = 'us') {
+  const word = normalizeKoText(rawWord);
+  if (!word || word.length > MAX_PHRASE_CHARS) return null;
+
+  const cacheKey = `${KO_WORD_CACHE_PREFIX}${word}`;
+  const cached = await readPhraseCache(cacheKey, accent);
+  if (cached) return cached;
+
+  // Particles and common function words: a dictionary only has homographs for
+  // many of them, so answer from the built-in grammar glossary.
+  const glossary = KO_LANG?.lookupGlossary?.(word) || null;
+  if (glossary) {
+    const meaningGroups = [{ pos: glossary.pos, meanings: glossary.meanings }];
+    const entry = {
+      v: CACHE_VERSION,
+      lang: 'ko',
+      word,
+      isPhrase: false,
+      wordCount: 1,
+      lemma: '',
+      contractionNote: '',
+      reading: '',
+      phoneticUs: '',
+      phoneticUk: '',
+      audioUs: buildYoudaoKoVoiceUrl(word),
+      audioUk: buildYoudaoKoVoiceUrl(word),
+      chineseMeanings: meaningGroups,
+      chineseSummary: formatChineseSummary(meaningGroups, ''),
+      examples: [],
+      source: 'ko-grammar'
+    };
+    await saveToCache(cacheKey, entry);
+    return attachPreferredAccent(entry, accent, 'ko-grammar');
+  }
+
+  const primary = await fetchYoudaoKo(word);
+  let chineseMeanings = primary?.chineseMeanings || [];
+  let examples = primary?.examples || [];
+  let lemma = primary?.matchedWord && primary.matchedWord !== word ? primary.matchedWord : '';
+
+  // The dictionary sometimes lemmatizes a conjugated verb to the wrong short
+  // word (살아요 -> 살). For conjugated tokens without an exact dictionary
+  // match, compare the real de-inflected forms before keeping that answer.
+  if (
+    chineseMeanings.length > 0 &&
+    primary &&
+    !primary.originMatched &&
+    KO_LANG?.isConjugatedForm?.(word)
+  ) {
+    const forms = KO_LANG.deinflect(word).slice(0, MAX_KO_DEINFLECT_CANDIDATES);
+    if (forms.length > 0) {
+      const results = await Promise.all(forms.map((form) => fetchYoudaoKo(form)));
+      const hit = results
+        .map((res, index) => ({ res, index }))
+        .find((item) => item.res?.chineseMeanings?.length > 0);
+      if (hit) {
+        chineseMeanings = hit.res.chineseMeanings;
+        lemma = forms[hit.index];
+        if (examples.length === 0) examples = hit.res.examples || [];
+      }
+    }
+  }
+
+  // Inflected verbs (먹었어요) and nouns with unusual particles: ask for the
+  // dictionary-form and stem candidates in parallel, then keep the first entry
+  // Youdao actually knows.
+  if (chineseMeanings.length === 0) {
+    const candidates = koLookupCandidates(word);
+    const [suggestRes, ...candidateResults] = await Promise.all([
+      fetchYoudaoSuggestKo(word),
+      ...candidates.map((candidate) => fetchYoudaoKo(candidate))
+    ]);
+
+    const hit = candidateResults
+      .map((res, index) => ({ res, index }))
+      .find((item) => item.res?.chineseMeanings?.length > 0);
+    if (hit) {
+      lemma = candidates[hit.index];
+      chineseMeanings = hit.res.chineseMeanings;
+      if (examples.length === 0) examples = hit.res.examples || [];
+    }
+
+    // The suggest index has short explanations for bases missing from kc.
+    if (chineseMeanings.length === 0 && candidates.length > 0) {
+      const pool = candidates.slice(0, 3);
+      const suggestResults = await Promise.all(pool.map((candidate) => fetchYoudaoSuggestKo(candidate)));
+      const hitIndex = suggestResults.findIndex((res) => res?.chineseMeanings?.length);
+      if (hitIndex >= 0) {
+        lemma = pool[hitIndex];
+        chineseMeanings = suggestResults[hitIndex].chineseMeanings;
+      }
+    }
+
+    if (chineseMeanings.length === 0 && suggestRes?.chineseMeanings?.length) {
+      chineseMeanings = suggestRes.chineseMeanings;
+    }
+  }
+
+  if (chineseMeanings.length === 0) {
+    const google = await fetchGoogleDict(word, true, 'ko');
+    const translation = google?.translation || (await fetchMyMemory(word, 'ko'));
+    if (translation && translation.toLowerCase() !== word.toLowerCase()) {
+      chineseMeanings = [{ pos: '释义', meanings: [translation] }];
+    }
+    if (examples.length === 0 && google?.examples?.length) examples = google.examples;
+  }
+
+  if (chineseMeanings.length === 0) return null;
+
+  const audioUrl = buildYoudaoKoVoiceUrl(word);
+  const entry = {
+    v: CACHE_VERSION,
+    lang: 'ko',
+    word,
+    isPhrase: false,
+    wordCount: 1,
+    lemma: lemma && lemma !== word ? lemma : '',
+    contractionNote: '',
+    reading: '',
+    phoneticUs: '',
+    phoneticUk: '',
+    audioUs: audioUrl,
+    audioUk: audioUrl,
+    chineseMeanings,
+    chineseSummary: formatChineseSummary(chineseMeanings, ''),
+    examples: Array.isArray(examples) ? examples.slice(0, MAX_EXAMPLES) : [],
+    source: 'ko'
+  };
+
+  await saveToCache(cacheKey, entry);
+  return attachPreferredAccent(entry, accent, 'ko');
+}
+
+export async function lookupKoreanPhrase(rawText, accent = 'us') {
+  const text = normalizeKoText(rawText);
+  if (!text || text.length > MAX_PHRASE_CHARS) return null;
+
+  const wordCount = KO_LANG ? KO_LANG.countWords(text) : text.split(/\s+/).filter(Boolean).length;
+  if (wordCount < 2) return lookupKoreanWord(text, accent);
+
+  const cacheKey = `${KO_PHRASE_CACHE_PREFIX}${text}`;
+  const cached = await readPhraseCache(cacheKey, accent);
+  if (cached) return cached;
+
+  const [primary, google] = await Promise.all([
+    fetchYoudaoKo(text),
+    fetchGoogleDict(text, true, 'ko')
+  ]);
+
+  let translation = google?.translation || '';
+  if (!translation) translation = await fetchMyMemory(text, 'ko');
+  if (translation && translation.toLowerCase() === text.toLowerCase()) translation = '';
+
+  const groups = [];
+  if (translation) groups.push({ pos: '释义', meanings: [translation] });
+  if (primary?.chineseMeanings?.length) {
+    for (const group of primary.chineseMeanings) {
+      groups.push({ pos: group.pos || '短语', meanings: group.meanings });
+    }
+  }
+
+  const chineseMeanings = mergeMeaningGroups(groups);
+  if (chineseMeanings.length === 0) return null;
+
+  const audioUrl = buildYoudaoKoVoiceUrl(text);
+  const entry = {
+    v: CACHE_VERSION,
+    lang: 'ko',
+    word: text,
+    isPhrase: true,
+    wordCount,
+    lemma: '',
+    contractionNote: '',
+    reading: '',
+    phoneticUs: '',
+    phoneticUk: '',
+    audioUs: audioUrl,
+    audioUk: audioUrl,
+    chineseMeanings,
+    chineseSummary: formatChineseSummary(chineseMeanings, translation),
+    examples: primary?.examples ? primary.examples.slice(0, MAX_EXAMPLES) : [],
+    source: 'ko-phrase'
+  };
+
+  await saveToCache(cacheKey, entry);
+  return attachPreferredAccent(entry, accent, 'ko-phrase');
+}
+
 export async function lookupWord(rawWord, accent = 'us', lang = 'en') {
   if (lang === 'ja') return lookupJapaneseWord(rawWord, accent);
+  if (lang === 'ko') return lookupKoreanWord(rawWord, accent);
   const clean = String(rawWord || '')
     .replace(/’/g, "'")
     .trim()
@@ -1195,6 +1525,7 @@ async function readPhraseCache(cacheKey, accent) {
 
 export async function lookupPhrase(rawText, accent = 'us', lang = 'en') {
   if (lang === 'ja') return lookupJapanesePhrase(rawText, accent);
+  if (lang === 'ko') return lookupKoreanPhrase(rawText, accent);
 
   const clean = normalizePhraseText(rawText);
   const wordCount = countPhraseWords(clean);
@@ -1264,7 +1595,7 @@ function attachPreferredAccent(entry, accent, sourceOverride) {
 }
 
 export async function translateSubtitleLine(text, lang = 'en') {
-  const langId = lang === 'ja' ? 'ja' : 'en';
+  const langId = lang === 'ja' ? 'ja' : lang === 'ko' ? 'ko' : 'en';
   const clean = String(text || '').trim();
   if (!clean) return '';
   const cacheKey = `${langId}::${clean}`;

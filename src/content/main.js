@@ -135,7 +135,7 @@
   // The subtitle language currently being studied (drives track choice, word
   // tokenizing, dictionary lookups and pronunciation).
   function currentLang() {
-    if (state.lang === 'ja' || state.lang === 'en') return state.lang;
+    if (state.lang === 'ja' || state.lang === 'en' || state.lang === 'ko') return state.lang;
     return preferredLang() || 'en';
   }
 
@@ -145,11 +145,15 @@
   }
 
   function langLabel(lang = currentLang()) {
-    return lang === 'ja' ? '日文' : '英文';
+    if (lang === 'ja') return '日文';
+    if (lang === 'ko') return '韩文';
+    return '英文';
   }
 
   function missingTrackLabel() {
-    return preferredLang() ? `未检测到${langLabel(preferredLang())}字幕轨` : '未检测到英语或日语字幕轨';
+    return preferredLang()
+      ? `未检测到${langLabel(preferredLang())}字幕轨`
+      : '未检测到英语、日语或韩语字幕轨';
   }
 
   function sendRuntimeMessage(msg) {
@@ -271,6 +275,18 @@
         null
       );
     }
+    if (currentLang() === 'ko') {
+      const koNames = ['Google 한국의', 'Microsoft SunHi', 'Microsoft Heami', 'Microsoft Yuna', 'Yuna', 'SunHi'];
+      for (const name of koNames) {
+        const hit = cachedVoices.find((v) => v.name?.includes(name));
+        if (hit) return hit;
+      }
+      return (
+        cachedVoices.find((v) => v.lang?.toLowerCase().startsWith('ko')) ||
+        cachedVoices.find((v) => v.lang?.toLowerCase().startsWith('en')) ||
+        null
+      );
+    }
 
     const accent = state.settings?.accent || 'us';
     const targetPrefix = accent === 'uk' ? 'en-gb' : 'en-us';
@@ -298,7 +314,14 @@
           const utter = new SpeechSynthesisUtterance(word);
           const lang = currentLang();
           const accent = state.settings?.accent || 'us';
-          utter.lang = lang === 'ja' ? 'ja-JP' : accent === 'uk' ? 'en-GB' : 'en-US';
+          utter.lang =
+            lang === 'ja'
+              ? 'ja-JP'
+              : lang === 'ko'
+                ? 'ko-KR'
+                : accent === 'uk'
+                  ? 'en-GB'
+                  : 'en-US';
           utter.rate = Math.min(1.5, Math.max(0.6, Number(state.settings?.speechRate) || 1.0));
           const voice = pickTtsVoice();
           if (voice) utter.voice = voice;
@@ -633,6 +656,7 @@
     const isPhrase = state.tooltip.mode === 'phrase' || Boolean(entry?.isPhrase);
     const lang = currentLang();
     const isJa = lang === 'ja';
+    const isKo = lang === 'ko';
 
     // Header
     const header = document.createElement('div');
@@ -702,7 +726,13 @@
 
     const accentTag = document.createElement('span');
     accentTag.className = 'ytlr-tt-accent-tag';
-    accentTag.textContent = isJa ? '日' : (state.settings?.accent || 'us') === 'uk' ? '英' : '美';
+    accentTag.textContent = isKo
+      ? '韩'
+      : isJa
+        ? '日'
+        : (state.settings?.accent || 'us') === 'uk'
+          ? '英'
+          : '美';
 
     const speakerIcon = document.createElement('span');
     speakerIcon.textContent = '🔊';
@@ -714,9 +744,11 @@
     } else if (loading) {
       ipaSpan.textContent = isPhrase
         ? '查询短语释义中...'
-        : isJa
-          ? '查询读音中...'
-          : '查询音标中...';
+        : isKo
+          ? '查询韩语释义中...'
+          : isJa
+            ? '查询读音中...'
+            : '查询音标中...';
     } else {
       ipaSpan.textContent = isPhrase ? '朗读短语' : '点击朗读';
     }
@@ -750,9 +782,11 @@
       loadingEl.className = 'ytlr-tt-loading';
       loadingEl.textContent = isPhrase
         ? '正在查询短语释义与双语例句...'
-        : isJa
-          ? '正在查询中文释义、读音与例句...'
-          : '正在查询完整中文释义、音标与例句...';
+        : isKo
+          ? '正在查询中文释义与例句...'
+          : isJa
+            ? '正在查询中文释义、读音与例句...'
+            : '正在查询完整中文释义、音标与例句...';
       el.appendChild(loadingEl);
       return;
     }
@@ -1767,7 +1801,7 @@
   function updateAiStatusText() {
     if (!sidebarStatusEl) return;
     if (state.aiSelected && state.cues.length > 0) {
-      const label = currentLang() === 'ja' ? '日本語' : 'English';
+      const label = currentLang() === 'ja' ? '日本語' : currentLang() === 'ko' ? '한국어' : 'English';
       let suffix = '';
       if (state.aiWorking) suffix = ' · 生成中';
       else if (state.aiProblem) suffix = ' · 部分未完成';
@@ -2122,7 +2156,7 @@
       if (actions.childElementCount > 0) aiPanelEl.appendChild(actions);
       const note = document.createElement('div');
       note.className = 'ytlr-ai-note';
-      note.textContent = '仅支持英语/日语视频；只把公开视频链接发给 Google Gemini。';
+      note.textContent = '仅支持英语/日语/韩语视频；只把公开视频链接发给 Google Gemini。';
       aiPanelEl.appendChild(note);
       return;
     }
@@ -2131,7 +2165,7 @@
     title.textContent = '用 AI 生成字幕';
     if (!state.aiKeyConfigured) {
       text.textContent =
-        '这个视频没有可用的英语/日语字幕。配置免费的 Gemini API Key 后，AI 可以听视频并写出原文字幕。';
+        '这个视频没有可用的英语/日语/韩语字幕。配置免费的 Gemini API Key 后，AI 可以听视频并写出原文字幕。';
       const hint = document.createElement('div');
       hint.className = 'ytlr-ai-note';
       hint.textContent = '点击浏览器工具栏的插件图标 → 设置 → AI 字幕（Gemini）填写免费 Key。';
@@ -2141,7 +2175,7 @@
       aiPanelEl.appendChild(hint);
       aiPanelEl.appendChild(actions);
     } else {
-      text.textContent = '这个视频没有可用的英语/日语字幕。AI 可以听视频并写出原文字幕。';
+      text.textContent = '这个视频没有可用的英语/日语/韩语字幕。AI 可以听视频并写出原文字幕。';
       appendButton('用 AI 生成字幕', true, () => startAiSubtitles({ userChosen: true }));
       aiPanelEl.appendChild(title);
       aiPanelEl.appendChild(text);
@@ -2149,7 +2183,7 @@
     }
     const note = document.createElement('div');
     note.className = 'ytlr-ai-note';
-    note.textContent = '仅支持英语/日语视频；每 5 分钟一段，只把公开视频链接发给 Google Gemini。';
+    note.textContent = '仅支持英语/日语/韩语视频；每 5 分钟一段，只把公开视频链接发给 Google Gemini。';
     aiPanelEl.appendChild(note);
   }
 
@@ -2522,8 +2556,8 @@
           : state.aiWorking
             ? 'AI 正在生成字幕，请稍候…'
             : state.aiEligible || state.aiSelected
-              ? '当前视频暂时没有可用的英语/日语字幕。可以使用上方的 AI 生成字幕。'
-              : `当前视频暂未检测到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
+              ? '当前视频暂时没有可用的英语/日语/韩语字幕。可以使用上方的 AI 生成字幕。'
+              : `当前视频暂未检测到${preferredLang() ? langLabel(preferredLang()) : '英语、日语或韩语'}字幕。如果视频支持 CC 字幕，可尝试点击播放器右下角 CC 按钮。`;
       cueListEl.appendChild(empty);
       return;
     }
@@ -2763,14 +2797,17 @@
   // selected subtitle language (called on switches and on settings changes).
   function applyLanguageLabels(lang = currentLang()) {
     const isJa = lang === 'ja';
+    const isKo = lang === 'ko';
     const pendingAuto = !preferredLang() && !state.lang;
-    if (overlayEl) overlayEl.classList.toggle('ytlr-lang-ja', isJa);
-    if (cueListEl) cueListEl.classList.toggle('ytlr-lang-ja', isJa);
+    for (const el of [overlayEl, cueListEl, sidebarEl]) {
+      if (!el) continue;
+      el.classList.toggle('ytlr-lang-ja', isJa);
+      el.classList.toggle('ytlr-lang-ko', isKo);
+    }
     if (!sidebarEl) return;
-    sidebarEl.classList.toggle('ytlr-lang-ja', isJa);
     const titleEl = sidebarEl.querySelector('.ytlr-sb-title');
     if (titleEl) {
-      const tag = pendingAuto ? '自动' : isJa ? '日' : 'EN';
+      const tag = pendingAuto ? '自动' : isJa ? '日' : isKo ? '韩' : 'EN';
       titleEl.textContent = `Language Reactor · ${tag}→中`;
     }
   }
@@ -2841,7 +2878,7 @@
     state.langPref = pref;
     if (pref) {
       state.lang = pref;
-    } else if (state.lang !== 'ja' && state.lang !== 'en') {
+    } else if (state.lang !== 'ja' && state.lang !== 'en' && state.lang !== 'ko') {
       state.lang = '';
     }
     const lang = currentLang();
@@ -3043,7 +3080,8 @@
 
       // In auto mode the bridge resolves the language from the available tracks.
       const pref = preferredLang();
-      const bridgeLang = payload.lang === 'ja' || payload.lang === 'en' ? payload.lang : '';
+      const bridgeLang =
+        payload.lang === 'ja' || payload.lang === 'en' || payload.lang === 'ko' ? payload.lang : '';
       let langDetected = false;
       if (!pref && bridgeLang && state.lang !== bridgeLang) {
         state.lang = bridgeLang;
@@ -3103,9 +3141,11 @@
         } else {
           const detected = trackMatchesLang(incomingLang, 'ja')
             ? 'ja'
-            : trackMatchesLang(incomingLang, 'en')
-              ? 'en'
-              : '';
+            : trackMatchesLang(incomingLang, 'ko')
+              ? 'ko'
+              : trackMatchesLang(incomingLang, 'en')
+                ? 'en'
+                : '';
           if (!detected) return;
           // Once auto-detection has settled, ignore tracks the page fetched in
           // the other language for its own player UI.
@@ -3129,7 +3169,13 @@
       state.aiEligible = false;
       state.activeCueIndex = -1;
       if (sidebarStatusEl) {
-        const label = trackMatchesLang(incomingLang, 'ja') ? '日本語' : trackMatchesLang(incomingLang, 'en') ? 'English' : incomingLang;
+        const label = trackMatchesLang(incomingLang, 'ja')
+          ? '日本語'
+          : trackMatchesLang(incomingLang, 'ko')
+            ? '한국어'
+            : trackMatchesLang(incomingLang, 'en')
+              ? 'English'
+              : incomingLang;
         sidebarStatusEl.textContent = `${label}${payload.isAuto ? ' (自动)' : ''} · ${groupedCues.length} 句`;
       }
       updateNativeCaptionHiding();
@@ -3233,7 +3279,7 @@
         !state.domFallbackText
       ) {
         if (!state.aiSelected && !state.aiProblem && sidebarStatusEl) {
-          sidebarStatusEl.textContent = `暂未获取到${preferredLang() ? langLabel(preferredLang()) : '英语或日语'}字幕（可点 ↻ 重试）`;
+          sidebarStatusEl.textContent = `暂未获取到${preferredLang() ? langLabel(preferredLang()) : '英语、日语或韩语'}字幕（可点 ↻ 重试）`;
         }
         markAiEligible();
       }

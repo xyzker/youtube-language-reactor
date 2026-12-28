@@ -187,6 +187,25 @@ html.ytlr-is-dragging * {
   letter-spacing: 0;
 }
 
+/* Korean subtitles: spaced like English, but Hangul syllables are wider and
+   benefit from a slightly taller line box at the same nominal size. */
+.ytlr-lang-ko .ytlr-sub-en {
+  letter-spacing: 0;
+  line-height: 1.5;
+  font-size: calc(var(--ytlr-font-size, 24px) * 1.0);
+  font-weight: 500;
+}
+
+.ytlr-lang-ko .ytlr-word {
+  padding: 0 1px;
+  margin: 0;
+}
+
+.ytlr-lang-ko .ytlr-cue-en {
+  line-height: 1.68;
+  letter-spacing: 0;
+}
+
 .ytlr-sub-cn.ytlr-hidden {
   display: none;
 }

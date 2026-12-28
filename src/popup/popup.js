@@ -20,11 +20,14 @@
   const SELECT_KEYS = ['triggerMode', 'accent', 'audioEngine', 'fontFamily'];
 
   // With "auto" detection there is no global language, so infer the language of
-  // a saved word from its script (kana/kanji => Japanese).
+  // a saved word from its script (Hangul => Korean, kana/kanji => Japanese).
   function wordLang(word) {
     if (settings?.sourceLang === 'ja') return 'ja';
+    if (settings?.sourceLang === 'ko') return 'ko';
     if (settings?.sourceLang === 'en') return 'en';
-    return /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]/.test(String(word || '')) ? 'ja' : 'en';
+    const text = String(word || '');
+    if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(text)) return 'ko';
+    return /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]/.test(text) ? 'ja' : 'en';
   }
 
   function sendMessage(msg) {
@@ -45,7 +48,14 @@
     setTimeout(() => {
       const u = new SpeechSynthesisUtterance(word);
       const lang = wordLang(word);
-      u.lang = lang === 'ja' ? 'ja-JP' : settings?.accent === 'uk' ? 'en-GB' : 'en-US';
+      u.lang =
+        lang === 'ja'
+          ? 'ja-JP'
+          : lang === 'ko'
+            ? 'ko-KR'
+            : settings?.accent === 'uk'
+              ? 'en-GB'
+              : 'en-US';
       u.rate = Number(settings?.speechRate) || 1.0;
       window.speechSynthesis.speak(u);
     }, 20);
@@ -106,11 +116,12 @@
     const accentRow = document.getElementById('row-accent');
     const syncLangUi = () => {
       if (!accentRow) return;
-      // The US/UK distinction only exists for English; Japanese uses ja-JP voices.
-      const forcedJa = settings?.sourceLang === 'ja';
-      accentRow.style.opacity = forcedJa ? '0.45' : '';
+      // The US/UK distinction only exists for English; Japanese and Korean
+      // use their own voices.
+      const forcedNonEnglish = settings?.sourceLang === 'ja' || settings?.sourceLang === 'ko';
+      accentRow.style.opacity = forcedNonEnglish ? '0.45' : '';
       const accentSelect = document.getElementById('opt-accent');
-      if (accentSelect) accentSelect.disabled = forcedJa;
+      if (accentSelect) accentSelect.disabled = forcedNonEnglish;
     };
     if (langEl) {
       langEl.value = settings.sourceLang || 'auto';

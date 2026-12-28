@@ -10,7 +10,7 @@
   const AI_TRACK_VALUE = '__ai__';
   const KEY_STORAGE_KEY = 'ytlr_gemini_api_key';
 
-  // The extension only teaches English and Japanese, so only those two
+  // The extension only teaches English, Japanese and Korean, so only those
   // spoken languages can be turned into a usable original caption track.
   function normalizeLang(language) {
     const base = String(language || '')
@@ -18,12 +18,14 @@
       .toLowerCase()
       .split(/[-_]/)[0];
     if (base === 'en' || base === 'eng' || base === 'english') return 'en';
+    if (base === 'ko' || base === 'kor' || base === 'korean' || base === '한국어') return 'ko';
     if (base === 'ja' || base === 'jp' || base === 'jpn' || base === 'japanese' || base === '日本語') return 'ja';
     return '';
   }
 
   function languageLabel(lang) {
     if (lang === 'ja') return '日语';
+    if (lang === 'ko') return '韩语';
     if (lang === 'en') return '英语';
     return String(lang || '');
   }
@@ -107,7 +109,7 @@
       case 'NO_SPEECH':
         return 'Gemini 没有在这个视频里识别到可转写的语音或歌词。';
       case 'UNSUPPORTED_LANG':
-        return `Gemini 识别到的语言是「${lang || '未知'}」，当前插件只支持英语或日语的视频。`;
+        return `Gemini 识别到的语言是「${lang || '未知'}」，当前插件只支持英语、日语或韩语的视频。`;
       case 'LANG_MISMATCH':
         return `AI 识别到视频语言是${languageLabel(lang) || lang}，与弹窗里选择的学习语言不一致。把「学习语言」改成「自动检测」或对应语言后重试。`;
       case 'FAILED':

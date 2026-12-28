@@ -392,60 +392,68 @@
     };
   }
 
+  const SUPPORTED_LANGS = ['ja', 'ko', 'en'];
+  const HANGUL_RE = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
+  const KANA_RE = /[\u3040-\u30FF]/;
+
   function normalizeRequestedLang(value) {
-    return value === 'ja' || value === 'en' ? value : 'auto';
+    return SUPPORTED_LANGS.includes(value) ? value : 'auto';
   }
 
   function isLangTrack(track, lang) {
     const code = (track?.languageCode || '').toLowerCase();
-    if (!code || (lang !== 'ja' && lang !== 'en')) return false;
+    if (!code || !SUPPORTED_LANGS.includes(lang)) return false;
     return code === lang || code.startsWith(`${lang}-`) || code.startsWith(`${lang}_`);
   }
 
-  // Heuristics for videos that expose both English and Japanese tracks: use the
-  // page's declared video language, then kana in the title, then track order.
+  // Heuristics for videos that expose tracks in several supported languages:
+  // use the page's declared video language, then Hangul/kana in the title,
+  // then the order of the tracks.
   function detectPageLang() {
     try {
       const meta = document.querySelector('meta[itemprop="inLanguage"]');
       const content = String(meta?.content || meta?.getAttribute?.('content') || '').toLowerCase();
+      if (content.startsWith('ko')) return 'ko';
       if (content.startsWith('ja')) return 'ja';
       if (content.startsWith('en')) return 'en';
     } catch (_e) {}
     const title = String(document.title || '');
-    if (/[\u3040-\u30FF]/.test(title)) return 'ja';
+    if (HANGUL_RE.test(title)) return 'ko';
+    if (KANA_RE.test(title)) return 'ja';
     return '';
   }
 
   function detectLangFromTracks(tracks) {
     if (!Array.isArray(tracks) || tracks.length === 0) return '';
-    const hasJa = tracks.some((track) => isLangTrack(track, 'ja'));
-    const hasEn = tracks.some((track) => isLangTrack(track, 'en'));
-    if (hasJa && !hasEn) return 'ja';
-    if (hasEn && !hasJa) return 'en';
-    if (hasJa && hasEn) {
-      const pageLang = detectPageLang();
-      if (pageLang) return pageLang;
-      const firstJa = tracks.findIndex((track) => isLangTrack(track, 'ja'));
-      const firstEn = tracks.findIndex((track) => isLangTrack(track, 'en'));
-      return firstJa >= 0 && (firstEn < 0 || firstJa < firstEn) ? 'ja' : 'en';
+    const present = SUPPORTED_LANGS.filter((lang) =>
+      tracks.some((track) => isLangTrack(track, lang))
+    );
+    if (present.length === 0) return '';
+    if (present.length === 1) return present[0];
+    const pageLang = detectPageLang();
+    if (pageLang && present.includes(pageLang)) return pageLang;
+    for (const track of tracks) {
+      const base = String(track?.languageCode || '').toLowerCase().split(/[-_]/)[0];
+      if (present.includes(base)) return base;
     }
-    return '';
+    return present[0];
   }
 
   function resolveLang(requestedLang, tracks) {
-    if (requestedLang === 'ja' || requestedLang === 'en') return requestedLang;
+    if (SUPPORTED_LANGS.includes(requestedLang)) return requestedLang;
     return detectLangFromTracks(tracks) || detectPageLang() || 'en';
   }
 
   function scoreLangTrack(track, lang) {
     if (!track || !isLangTrack(track, lang)) return -1;
     const code = track.languageCode.toLowerCase();
-    const target = lang === 'ja' ? 'ja' : 'en';
+    const target = SUPPORTED_LANGS.includes(lang) ? lang : 'en';
     let score = 0;
     if (!track.isAuto) score += 100;
     if (code === target) score += 40;
     else if (target === 'en' && code === 'en-us') score += 30;
     else if (target === 'en' && code === 'en-gb') score += 25;
+    else if (target === 'ko' && code === 'ko-kr') score += 30;
     else score += 10;
     return score;
   }
@@ -470,7 +478,13 @@
 
   function latestKey(videoId, lang) {
     const code = String(lang || '').toLowerCase();
-    const bucket = code.startsWith('ja') ? 'ja' : code.startsWith('en') ? 'en' : code || 'other';
+    const bucket = code.startsWith('ja')
+      ? 'ja'
+      : code.startsWith('ko')
+        ? 'ko'
+        : code.startsWith('en')
+          ? 'en'
+          : code || 'other';
     return `${videoId}::LATEST::${bucket}`;
   }
 

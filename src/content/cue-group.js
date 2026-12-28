@@ -8,7 +8,9 @@
   // readable lines while keeping sentence boundaries and silences intact.
   //
   // Japanese needs its own numbers and joins: no spaces between words, roughly
-  // two characters per English word, and 「。！？」 sentence endings.
+  // two characters per English word, and 「。！？」 sentence endings. Korean is
+  // spaced like English but packs more meaning per character, so it gets its
+  // own character budgets while keeping the regular space-joining rules.
   const DEFAULTS = Object.freeze({
     minChars: 26, // a line shorter than this keeps absorbing neighbours
     targetChars: 56, // once reached, a sentence end is a good place to stop
@@ -33,11 +35,24 @@
       softMaxChars: 34,
       hardMaxChars: 46,
       minWords: 3
+    }),
+    // Korean eojeols are spaced but shorter than English words; a 30-45
+    // character line holds roughly one spoken sentence at the same width.
+    ko: Object.freeze({
+      minChars: 14,
+      targetChars: 36,
+      sentenceStopChars: 30,
+      softMaxChars: 44,
+      hardMaxChars: 58,
+      minWords: 3
     })
   });
 
   const SENTENCE_BREAK_RE = /[.!?…]+["'”’)\]]*(?=\s+|$)/g;
   const JA_SENTENCE_BREAK_RE = /[。．！？!?…]+[」』）】”’"']*/g;
+  // Korean uses ASCII sentence punctuation like English, with occasional
+  // full-width marks; it still gets the space-aware boundary check.
+  const KO_SENTENCE_BREAK_RE = /[.!?…。！？]+["'”’)\]]*(?=\s+|$)/g;
   const JA_CLAUSE_BREAK_RE = /[、，,]/;
   const ABBREVIATIONS = new Set([
     'mr',
@@ -60,7 +75,9 @@
   ]);
 
   function normalizeLang(lang) {
-    return lang === 'ja' ? 'ja' : 'en';
+    if (lang === 'ja') return 'ja';
+    if (lang === 'ko') return 'ko';
+    return 'en';
   }
 
   function normalizeSpace(text) {
@@ -71,9 +88,15 @@
 
   function countWords(text, lang) {
     const str = String(text || '');
-    if (normalizeLang(lang) === 'ja') {
+    const langId = normalizeLang(lang);
+    if (langId === 'ja') {
       const ja = global.YTLR_JA;
       return ja ? ja.countWords(str) : str.trim().length > 0 ? 1 : 0;
+    }
+    if (langId === 'ko') {
+      const ko = global.YTLR_KO;
+      if (ko) return ko.countWords(str);
+      return str.trim() ? str.trim().split(/\s+/).length : 0;
     }
     const matches = str.match(/[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/g);
     return matches ? matches.length : 0;
@@ -81,8 +104,12 @@
 
   function endsSentence(text, lang) {
     const str = String(text || '').trim();
-    if (normalizeLang(lang) === 'ja') {
+    const langId = normalizeLang(lang);
+    if (langId === 'ja') {
       return /[。．！？!?…][」』）】”’"']*$/.test(str);
+    }
+    if (langId === 'ko') {
+      return /[.!?…。！？]["'”’)\]]*$/.test(str);
     }
     return /[.!?…]["'”’)\]]*$/.test(str);
   }
@@ -150,7 +177,11 @@
     const parts = [];
     let cursor = 0;
     const re = new RegExp(
-      langId === 'ja' ? JA_SENTENCE_BREAK_RE.source : SENTENCE_BREAK_RE.source,
+      langId === 'ja'
+        ? JA_SENTENCE_BREAK_RE.source
+        : langId === 'ko'
+          ? KO_SENTENCE_BREAK_RE.source
+          : SENTENCE_BREAK_RE.source,
       'g'
     );
     let match;
