@@ -42,15 +42,15 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
   - `R`: Add/remove the current word or selected phrase in the vocabulary book (when the dictionary card is open)
   - `Esc`: Close dictionary card
 - **Ad & Sponsor Skipping** (both on by default, toggle in the popup):
-  - **Video ads** are muted and played at 16x (Chrome's cap), fast-forwarded to their end, and closed if they are overlay banners. Ads are detected by the player's ad state and, as a fallback, by visible ad-only player UI. The video's original sound and speed are restored afterward. YouTube's Skip button is clicked once it becomes visible: the MAIN-world bridge (`src/injected/page-bridge.js`) wraps the button's click listener so YouTube's own handler sees a trusted event. This is the same technique as [`squgeim/yt-ad-autoskipper`](https://github.com/squgeim/yt-ad-autoskipper) (MIT) and also ends image/interstitial ads that have no video to fast-forward. A button whose listener was not wrapped is never clicked, and no ad request is blocked.
+  - **Video ads** still load and play. While the player shows an ad, the page video is muted and played at 4x, and overlay banner ads are closed; the original sound and speed are restored afterward. This follows the same approach as dual-sub-replay (`AD_PLAYBACK_RATE = 4`): the ad is not fast-forwarded to its end and its Skip button is not clicked by a script, because YouTube's player treats very fast ad playback and untrusted (`isTrusted === false`) Skip clicks as ad-blocker abnormalities. No ad request is blocked and no player reply is edited.
   - **Sponsor segments** listed in SponsorBlock's `sponsor` category are jumped over automatically, with a short note on the player. A segment recorded for a different cut (duration differs by more than 3 s) is ignored, and a sponsor part you deliberately seek into is kept for that video.
 
 ## Ad skipping notes
 
-- This extension does not block ad network requests or edit YouTube player replies. It rides out ads silently at 16x and jumps to their end, so it avoids the network/reply tampering that triggers YouTube's anti-adblock checks. Ads still count as shown to YouTube; the feature is for personal, educational use.
-- The end jump starts when the Skip button appears. The button is clicked once per ad, but only if the MAIN-world bridge has wrapped its click listener and marked it with `data-ytlr-trusted-click`; an unwrapped button is left alone because a plain scripted click is reported to YouTube as an abnormality. The wrapper presents a proxy event whose `isTrusted` getter is true to YouTube's handler. This is a page-world monkey-patch, not a browser-trusted input event, so it can break when YouTube changes its player code. If YouTube resets the playback rate mid-ad, a `ratechange` listener and the 400 ms tick set it back. If the ad player ignores an early seek, the jump is retried every 500 ms until the ad ends.
+- This extension does not block ad network requests or edit YouTube player replies. It rides out ads silently at 4x, following dual-sub-replay, so it avoids the network/reply tampering that triggers YouTube's anti-adblock checks. Ads still count as shown to YouTube; the feature is for personal, educational use.
+- The ad's progress is never jumped and its Skip button is never clicked by a script: both fast-forwarding (>2.5x wall-clock speed) and scripted Skip clicks (`isTrusted === false`) are reported by the player as ad-blocker abnormalities, and the 4x rate is the speed dual-sub-replay uses without being blocked. If you want no ad processing at all, turn **跳过视频广告** off in the popup; the current ad's sound and speed return at once. If YouTube resets the playback rate mid-ad, a `ratechange` listener and the 400 ms tick set it back to 4x.
 - If a mid-roll ad plays at normal speed with the extension enabled, check that **跳过视频广告** is on in the popup, then reload the extension on `chrome://extensions` and refresh the YouTube tab (content scripts are not swapped into an already-open tab).
-- YouTube renames player classes periodically. The ad-state, skip-button, and banner-close selectors live in `src/content/ad-skip.js`; the skip-button class list used by the trusted-click wrapper lives in `src/injected/page-bridge.js` and must stay in sync with it.
+- YouTube renames player classes periodically. The ad-state, ad-UI, and banner-close selectors live in `src/content/ad-skip.js`.
 - Ads that YouTube stitches into the main video stream without the player's `ad-showing` state may not be detected; blocking ad requests is out of scope (see above).
 - SponsorBlock is queried with only the first 4 hex characters of the SHA-256 of the video ID, so the server does not learn which video is watched. Results stay in the service worker's memory and are never written to storage. See `THIRD_PARTY_NOTICES.md` for attribution.
 
@@ -93,7 +93,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 ## Project Structure
 
 - `manifest.json` — Chrome Extension Manifest V3 configuration
-- `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge (picks the track for the selected language); also wraps Skip-button click listeners so YouTube's own handler accepts the ad-skip click
+- `src/injected/page-bridge.js` — `MAIN` world YouTube `/api/timedtext` & player caption track bridge (picks the track for the selected language)
 - `src/shared/ai-subtitles.js` — AI subtitle part scheduling/merging helpers and user-facing problem messages (content script)
 - `src/background/ai-subtitles.js` — Gemini video-understanding request builder, reply/time parser and model fallback (ES module)
 - `src/content/tokenizer.js` — Language-aware tokenizer (English words/contractions, Japanese and Korean segmenter words) plus phrase helpers
@@ -101,7 +101,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - `src/shared/ko-lang.js` — Korean word segmentation (`Intl.Segmenter('ko')`), particle stripping (`학교에 → 학교`), Hangul-syllable de-inflection (`먹었어요 → 먹다`) and the Korean grammar glossary
 - `src/content/cue-group.js` — Merges short caption fragments into subtitle lines ~3/5 of the player width (sentence-aware, skips long pauses, absorbs 1-2 word orphans; Japanese joins without spaces and breaks at `。`; Korean keeps spaces)
 - `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, transcript sidebar, and AI subtitle flow/card
-- `src/content/ad-skip.js` — Video ad mute/16x/trusted-click and SponsorBlock sponsor-segment skipping
+- `src/content/ad-skip.js` — Video ad mute/4x and SponsorBlock sponsor-segment skipping
 - `src/content/styles.css` — Dark-themed overlay, tooltip, sidebar, and skip-note styling
 - `src/background/background.js` — Extension service worker, vocabulary storage, Gemini API key and AI subtitle cache/messages
 - `src/background/sponsor-service.js` — Privacy-preserving SponsorBlock API client and in-memory cache
