@@ -579,6 +579,7 @@
           item: {
             word: phraseKey,
             phonetic: entry.phonetic || '',
+            romaji: getJapaneseRomaji(entry),
             chineseSummary: entry.chineseSummary || '',
             context: state.tooltip.context || ''
           }
@@ -648,6 +649,16 @@
         container.appendChild(document.createTextNode(part.replace(/<\/?b>/gi, '')));
       }
     }
+  }
+
+  function getJapaneseRomaji(entry) {
+    if (!entry) return '';
+    const saved = String(entry.romaji || '').trim();
+    if (saved) return saved;
+    const reading = String(entry.reading || entry.phonetic || '').trim();
+    if (!reading) return '';
+    const convert = globalThis.YTLR_JA?.toRomaji;
+    return typeof convert === 'function' ? convert(reading) : '';
   }
 
   function renderTooltipContent(loading, entry) {
@@ -761,6 +772,14 @@
       pronounceWord(state.tooltip.word, entry?.audioUrl, speakBtn);
     });
     phoneticRow.appendChild(speakBtn);
+
+    const romaji = isJa ? getJapaneseRomaji(entry) : '';
+    if (romaji) {
+      const romajiSpan = document.createElement('span');
+      romajiSpan.className = 'ytlr-tt-romaji';
+      romajiSpan.textContent = romaji;
+      phoneticRow.appendChild(romajiSpan);
+    }
 
     // Show alternate accent phonetic if different
     if (!isPhrase && entry?.phoneticUs && entry?.phoneticUk && entry.phoneticUs !== entry.phoneticUk) {
@@ -1031,6 +1050,7 @@
           item: {
             word: wordKey,
             phonetic: entry.phonetic || '',
+            romaji: currentLang() === 'ja' ? getJapaneseRomaji(entry) : '',
             chineseSummary: entry.chineseSummary || '',
             context: state.tooltip.context || ''
           }
@@ -1119,6 +1139,7 @@
         item: {
           word,
           phonetic: entry?.phonetic || '',
+          romaji: currentLang() === 'ja' ? getJapaneseRomaji(entry) : '',
           chineseSummary: entry?.chineseSummary || '',
           context: state.tooltip.context || ''
         }

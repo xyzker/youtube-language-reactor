@@ -109,6 +109,7 @@ async function saveVocabItem(item) {
     {
       word: wordKey,
       phonetic: item.phonetic || '',
+      romaji: item.romaji || '',
       chineseSummary: item.chineseSummary || '',
       context: item.context || '',
       savedAt: Date.now()

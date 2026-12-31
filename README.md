@@ -12,7 +12,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - **Hover / Click Word Dictionary & Pronunciation**:
   - **Hover** (~135ms intent) or **Click** any word in the video subtitle overlay or transcript sidebar.
   - **English**: US/UK IPA, complete Chinese explanations (词性与完整中文释义), contraction/lemma hints, and bilingual example sentences.
-  - **Japanese**: words are cut with `Intl.Segmenter` and conjugated tails are re-joined (`食べました`, `使っています`, `帰らなければ`), then de-inflected to the dictionary form (`原形: 食べる`) so the Chinese explanation, kana reading (`たべる`), part of speech and bilingual examples come from a real dictionary entry. Particles and polite/auxiliary forms (`は`, `を`, `です`, `した`, `ない`…) are answered from a built-in grammar glossary, because a dictionary only has homographs for them (は → 刃, と → 戸).
+  - **Japanese**: words are cut with `Intl.Segmenter` and conjugated tails are re-joined (`食べました`, `使っています`, `帰らなければ`), then de-inflected to the dictionary form (`原形: 食べる`) so the Chinese explanation, kana reading with romaji (`たべる · taberu`), part of speech and bilingual examples come from a real dictionary entry. Particles and polite/auxiliary forms (`は`, `を`, `です`, `した`, `ない`…) are answered from a built-in grammar glossary, because a dictionary only has homographs for them (は → 刃, と → 戸).
   - **Korean**: words are split with `Intl.Segmenter('ko')`; conjugated verbs/adjectives are de-inflected (`먹었어요 → 먹다`, `추워요 → 춥다`, `배웠어요 → 배우다`) and trailing particles are stripped (`학교에 → 학교`) so the Chinese explanation, part of speech, lemma (`原形: 학교`) and bilingual examples come from a real dictionary entry. Common particles and function words (`은/는`, `이/가`, `을/를`, `있다`, `하다`, `이다`…) are answered from a built-in grammar glossary, because a dictionary only has unrelated homographs for them.
   - **Pronounces the word** using real dictionary audio via an MV3 Offscreen player (with `window.speechSynthesis` TTS automatic fallback; Japanese uses `ja-JP` voices and Youdao's Japanese voice endpoint; Korean uses `ko-KR` voices and Youdao's Korean voice endpoint).
   - **Auto-pause**: Optionally pauses the video while inspecting a word on hover and resumes when you move away; clicking pins the card open.
@@ -80,7 +80,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - Word boundaries come from `Intl.Segmenter('ja')`. ICU cannot inflect, so a verb such as `食べました` arrives as several pieces; `src/shared/ja-lang.js` re-joins them whenever the joined form de-inflects to a dictionary form, then looks the word up by that form.
 - Lookup order: Youdao 日汉 dictionary (`jc`, with POS + bilingual examples) → Youdao `suggest` headwords (covers gaps such as 行く / 寝る / 座る, and adds a kana reading) → Youdao for the de-inflected candidates → Google `ja→zh-CN` as a last resort. Results are cached in `chrome.storage.local`, keyed per language.
 - Line translations use Google `ja→zh-CN` with MyMemory as a fallback; nothing is uploaded except the single subtitle line being translated.
-- Readings (かな) are shown where English mode shows IPA; the 美/英 accent switch is disabled for Japanese because pronunciation is always `ja-JP`.
+- Readings (かな) are shown where English mode shows IPA, with Hepburn-style romaji displayed next to the kana reading (e.g. `たべる` → `taberu`) in the word card and the saved-word list. The 美/英 accent switch is disabled for Japanese because pronunciation is always `ja-JP`.
 
 ## Korean mode notes
 
@@ -97,7 +97,7 @@ A Manifest V3 Chrome Extension inspired by **Language Reactor** for learning Eng
 - `src/shared/ai-subtitles.js` — AI subtitle part scheduling/merging helpers and user-facing problem messages (content script)
 - `src/background/ai-subtitles.js` — Gemini video-understanding request builder, reply/time parser and model fallback (ES module)
 - `src/content/tokenizer.js` — Language-aware tokenizer (English words/contractions, Japanese and Korean segmenter words) plus phrase helpers
-- `src/shared/ja-lang.js` — Japanese word segmentation (`Intl.Segmenter` + conjugated-tail joining) and conjugation stripping (`食べました → 食べる`)
+- `src/shared/ja-lang.js` — Japanese word segmentation (`Intl.Segmenter` + conjugated-tail joining), conjugation stripping (`食べました → 食べる`) and kana → romaji conversion
 - `src/shared/ko-lang.js` — Korean word segmentation (`Intl.Segmenter('ko')`), particle stripping (`학교에 → 학교`), Hangul-syllable de-inflection (`먹었어요 → 먹다`) and the Korean grammar glossary
 - `src/content/cue-group.js` — Merges short caption fragments into subtitle lines ~3/5 of the player width (sentence-aware, skips long pauses, absorbs 1-2 word orphans; Japanese joins without spaces and breaks at `。`; Korean keeps spaces)
 - `src/content/main.js` — Subtitle overlay, dictionary card, pronunciation trigger, transcript sidebar, and AI subtitle flow/card

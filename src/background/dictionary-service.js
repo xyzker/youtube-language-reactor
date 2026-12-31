@@ -620,6 +620,19 @@ function cleanJaReading(raw) {
   return JA_KANA_RE.test(first) ? first : '';
 }
 
+function jaRomaji(reading) {
+  if (!reading) return '';
+  return JA_LANG && typeof JA_LANG.toRomaji === 'function' ? JA_LANG.toRomaji(reading) : '';
+}
+
+// Particles are written in kana but pronounced differently from their spelling.
+function jaGlossaryReading(word) {
+  if (word === 'は') return 'わ';
+  if (word === 'へ') return 'え';
+  if (word === 'を') return 'お';
+  return word;
+}
+
 // jc tr entries wrap their text in {l:{i:[...]}} and sometimes nest exam
 // objects. Collect the strings and skip everything that is example markup.
 function collectJcStrings(node, out = []) {
@@ -771,6 +784,7 @@ export async function lookupJapaneseWord(rawWord, accent = 'us') {
   const glossary = JA_LANG?.lookupGlossary?.(word) || null;
   if (glossary) {
     const meaningGroups = [{ pos: glossary.pos, meanings: glossary.meanings }];
+    const reading = JA_KANA_RE.test(word) ? jaGlossaryReading(word) : '';
     const entry = {
       v: CACHE_VERSION,
       lang: 'ja',
@@ -779,9 +793,10 @@ export async function lookupJapaneseWord(rawWord, accent = 'us') {
       wordCount: 1,
       lemma: '',
       contractionNote: '',
-      reading: '',
-      phoneticUs: '',
-      phoneticUk: '',
+      reading,
+      romaji: jaRomaji(reading),
+      phoneticUs: reading,
+      phoneticUk: reading,
       audioUs: buildYoudaoJaVoiceUrl(word),
       audioUk: buildYoudaoJaVoiceUrl(word),
       chineseMeanings: meaningGroups,
@@ -866,6 +881,8 @@ export async function lookupJapaneseWord(rawWord, accent = 'us') {
 
   if (chineseMeanings.length === 0) return null;
 
+  if (!reading && JA_LANG && JA_LANG.isKanaOnly(word)) reading = word;
+  const romaji = jaRomaji(reading);
   const audioUrl = buildYoudaoJaVoiceUrl(reading || word);
   const entry = {
     v: CACHE_VERSION,
@@ -876,6 +893,7 @@ export async function lookupJapaneseWord(rawWord, accent = 'us') {
     lemma: lemma && lemma !== word ? lemma : '',
     contractionNote: '',
     reading,
+    romaji,
     phoneticUs: reading,
     phoneticUk: reading,
     audioUs: audioUrl,
@@ -921,6 +939,10 @@ export async function lookupJapanesePhrase(rawText, accent = 'us') {
   const chineseMeanings = mergeMeaningGroups(groups);
   if (chineseMeanings.length === 0) return null;
 
+  let reading = primary?.reading || '';
+  if (!reading && JA_LANG && !JA_LANG.hasKanji(text) && JA_KANA_RE.test(text)) {
+    reading = text;
+  }
   const audioUrl = buildYoudaoJaVoiceUrl(text);
   const entry = {
     v: CACHE_VERSION,
@@ -930,9 +952,10 @@ export async function lookupJapanesePhrase(rawText, accent = 'us') {
     wordCount,
     lemma: '',
     contractionNote: '',
-    reading: '',
-    phoneticUs: '',
-    phoneticUk: '',
+    reading,
+    romaji: jaRomaji(reading),
+    phoneticUs: reading,
+    phoneticUk: reading,
     audioUs: audioUrl,
     audioUk: audioUrl,
     chineseMeanings,

@@ -279,6 +279,20 @@
         wordWrap.appendChild(ipa);
       }
 
+      if (wordLang(item.word) === 'ja') {
+        let romaji = String(item.romaji || '').trim();
+        if (!romaji && item.phonetic) {
+          const convert = globalThis.YTLR_JA?.toRomaji;
+          if (typeof convert === 'function') romaji = convert(item.phonetic);
+        }
+        if (romaji && romaji !== item.phonetic) {
+          const romajiEl = document.createElement('span');
+          romajiEl.className = 'vocab-romaji';
+          romajiEl.textContent = romaji;
+          wordWrap.appendChild(romajiEl);
+        }
+      }
+
       const actions = document.createElement('div');
       actions.className = 'vocab-actions';
 

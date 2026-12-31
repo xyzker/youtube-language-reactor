@@ -441,6 +441,14 @@ html.ytlr-is-dragging * {
   color: #e2e8f0;
 }
 
+.ytlr-tt-romaji {
+  font-family: "Lucida Sans Unicode", "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  font-style: italic;
+  color: #94a3b8;
+  letter-spacing: 0.01em;
+}
+
 .ytlr-tt-accent-tag {
   font-size: 10.5px;
   font-weight: 700;
