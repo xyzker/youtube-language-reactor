@@ -1,13 +1,18 @@
 /*
- * Ad & sponsor skipping (follows dual-sub-replay's "Ads and sponsors" approach).
+ * Ad & sponsor skipping (port of dual-sub-replay's "Ads and sponsors" feature).
  *
  * Video ads still load and play. While YouTube's player shows an ad, the page
- * video is muted and played at 4x, and overlay banner ads are closed; the
- * original sound and speed come back when the ad is gone. Following
- * dual-sub-replay, an ad is never fast-forwarded, seeked or skipped by a
- * scripted click: YouTube's player flags ads played much faster than 2.5x
- * and scripted Skip-button clicks (event.isTrusted === false) as ad-blocker
- * abnormalities, while a short ad at 4x still passes in a few seconds. Nothing
+ * video is muted and played at 4x, overlay banner ads are closed, and YouTube's
+ * own Skip button is clicked once it has been shown for 100 ms (the wait
+ * dual-sub-replay's app uses before it taps the button). The original sound and
+ * speed come back when the ad is gone.
+ *
+ * YouTube's Skip handler checks event.isTrusted, so a plain scripted click is
+ * ignored or reported as an abnormality. The MAIN-world bridge
+ * (src/injected/page-bridge.js) wraps the Skip buttons' click listeners and
+ * marks the buttons with data-ytlr-trusted-click, so only wrapped buttons are
+ * clicked. A Chrome extension cannot send the OS-level touch dual-sub-replay's
+ * Android app uses, so the listener wrapper is the equivalent here. Nothing
  * here blocks a request or edits a reply of the page.
  *
  * Sponsor segments: ask the background worker for SponsorBlock's "sponsor"
@@ -32,8 +37,11 @@
   // not raise this. Playback rate is a media property, not fake input.
   const AD_PLAYBACK_RATE = 4;
   const TICK_MS = 400;
+  // A Skip button must stay shown this long before it is clicked, like
+  // dual-sub-replay's tap wait; a new button in the next ad starts it over.
+  const SKIP_SHOWN_MS = 100;
   // All three implementations YouTube ships behind rollout flags, plus legacy
-  // and survey variants. Only used as an ad signal (never clicked).
+  // and survey variants. Also used as an ad signal.
   const AD_SKIP_BUTTON_SELECTORS = [
     '.ytp-skip-ad-button',
     '.ytp-ad-skip-button-modern',
@@ -42,6 +50,19 @@
     '.ytp-ad-skip-button-container button',
     '.ytp-ad-skip-button-slot button'
   ];
+  // Broader fallbacks dual-sub-replay's app uses for renamed Skip buttons. They
+  // are only searched while an ad is already showing, so they cannot mistake a
+  // "Skip intro" button on a normal video for an ad. Must stay in sync with
+  // SKIP_BUTTON_SELECTOR in src/injected/page-bridge.js.
+  const AD_SKIP_BUTTON_FALLBACK_SELECTORS = [
+    '[class*="ytp-ad-skip-button"]',
+    '[class*="ytp-skip-ad-button"]',
+    '[class*="skip-ad"] button',
+    '[class*="skip-button"] button',
+    'button[class*="skip"]',
+    '[id^="skip-button"] button'
+  ];
+  const TRUSTED_CLICK_ATTR = 'data-ytlr-trusted-click';
   // Ad UI rendered only by the video-ad module. Some mid-roll and house ads
   // show these without leaving ad-showing on the player, so they are also used
   // as an ad signal. Banner overlays (.ytp-ad-overlay-*) are deliberately not
@@ -169,10 +190,14 @@
     if (element.getAttribute('aria-hidden') === 'true') return false;
     const rect = element.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return false;
-    const style = window.getComputedStyle(element);
-    if (style.pointerEvents === 'none') return false;
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
-    return Number.parseFloat(style.opacity || '1') >= 0.1;
+    if (window.getComputedStyle(element).pointerEvents === 'none') return false;
+    // A box around the button can hide it without hiding the button itself.
+    for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (Number.parseFloat(style.opacity || '1') < 0.1) return false;
+    }
+    return true;
   }
 
   function closeAdBanner(root) {
@@ -184,6 +209,29 @@
       close.click();
     } catch (_err) {
       // Ignore a detached or disabled close button.
+    }
+  }
+
+  // Prefers a real <button> among the shown matches, like dual-sub-replay's
+  // skipButton(). Only called while an ad is showing.
+  function findAdSkipButton(root) {
+    const found = [];
+    for (const selector of AD_SKIP_BUTTON_SELECTORS.concat(AD_SKIP_BUTTON_FALLBACK_SELECTORS)) {
+      for (const element of root.querySelectorAll(selector)) {
+        if (!found.includes(element) && isElementShown(element)) found.push(element);
+      }
+    }
+    return found.find((element) => element.tagName === 'BUTTON') || found[0] || null;
+  }
+
+  // Only buttons whose click listener the MAIN-world bridge wrapped are
+  // clicked; YouTube's handler then sees a trusted event (page-bridge.js).
+  function tryClickAdSkipButton(button) {
+    if (!button || !button.hasAttribute(TRUSTED_CLICK_ATTR)) return;
+    try {
+      button.click();
+    } catch (_err) {
+      // The next tick retries while the button stays shown.
     }
   }
 
@@ -200,7 +248,9 @@
       state.ad = {
         video,
         rate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
-        muted: Boolean(video.muted)
+        muted: Boolean(video.muted),
+        skipButton: null,
+        skipSince: 0
       };
     }
 
@@ -214,6 +264,16 @@
     }
 
     closeAdBanner(root);
+
+    // Click YouTube's Skip button once it has been shown for SKIP_SHOWN_MS; a
+    // new button (the next ad in a row) is tracked on its own.
+    const skipButton = findAdSkipButton(root);
+    if (skipButton !== state.ad.skipButton) {
+      state.ad.skipButton = skipButton;
+      state.ad.skipSince = skipButton ? Date.now() : 0;
+    } else if (skipButton && Date.now() - state.ad.skipSince >= SKIP_SHOWN_MS) {
+      tryClickAdSkipButton(skipButton);
+    }
   }
 
   function onRateChange(event) {
